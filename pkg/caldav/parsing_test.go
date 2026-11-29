@@ -17,6 +17,7 @@
 package caldav
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -896,6 +897,79 @@ END:VCALENDAR`,
 			}
 			if diff, equal := messagediff.PrettyDiff(gotProps, tt.wantProps); !equal {
 				t.Errorf("ParseTaskFromVTODO()\n gotProps = %v\n want %v\n diff = %s", gotProps, tt.wantProps, diff)
+			}
+		})
+	}
+}
+
+func TestParseTaskFromVTODO_RelType(t *testing.T) {
+	const calendar = `BEGIN:VCALENDAR
+VERSION:2.0
+X-PUBLISHED-TTL:PT4H
+X-WR-CALNAME:test
+PRODID:-//RandomProdID which is not random//EN
+BEGIN:VTODO
+UID:randomuid
+DTSTAMP:20181201T011204
+SUMMARY:SubTask #1
+DESCRIPTION:Lorem Ipsum
+LAST-MODIFIED:00010101T000000
+%s
+END:VTODO
+END:VCALENDAR`
+	parent := map[models.RelationKind][]*models.Task{models.RelationKindParenttask: {{UID: "uid-p"}}}
+	child := map[models.RelationKind][]*models.Task{models.RelationKindSubtask: {{UID: "uid-c"}}}
+	tests := []struct {
+		name, relatedLines string
+		want               map[models.RelationKind][]*models.Task
+	}{
+		{"SIBLING", "RELATED-TO;RELTYPE=SIBLING:uid-b", nil},
+		{"DEPENDS-ON", "RELATED-TO;RELTYPE=DEPENDS-ON:uid-b", nil},
+		{"FINISHTOSTART", "RELATED-TO;RELTYPE=FINISHTOSTART:uid-b", nil},
+		{"NEXT", "RELATED-TO;RELTYPE=NEXT:uid-b", nil},
+		{"X-CUSTOM", "RELATED-TO;RELTYPE=X-CUSTOM:uid-b", nil},
+		{"empty", "RELATED-TO;RELTYPE=:uid-b", nil},
+		{"quoted empty", `RELATED-TO;RELTYPE="":uid-b`, nil},
+		{"untrimmed", "RELATED-TO;RELTYPE= CHILD:uid-b", nil},
+		{"reltype=SIBLING", "RELATED-TO;reltype=SIBLING:uid-b", nil},
+		{"multiple values", "RELATED-TO;RELTYPE=PARENT,CHILD:uid-b", nil},
+		{"differently cased duplicate keys", "RELATED-TO;RELTYPE=PARENT;reltype=CHILD:uid-b", nil},
+		{"RELTYPE=child", "RELATED-TO;RELTYPE=child:uid-c", child},
+		{"reltype=CHILD", "RELATED-TO;reltype=CHILD:uid-c", child},
+		{"Parent", "RELATED-TO;RELTYPE=Parent:uid-p", parent},
+		{"absent", "RELATED-TO:uid-p", parent},
+		{"mixed SIBLING and PARENT", "RELATED-TO;RELTYPE=SIBLING:uid-b\nRELATED-TO;RELTYPE=PARENT:uid-p", parent},
+		{"PARENT", "RELATED-TO;RELTYPE=PARENT:uid-p", parent},
+		{"CHILD", "RELATED-TO;RELTYPE=CHILD:uid-c", child},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, gotProps, err := ParseTaskFromVTODO(fmt.Sprintf(calendar, tt.relatedLines))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff, equal := messagediff.PrettyDiff(got.RelatedTasks, models.RelatedTaskMap(tt.want)); !equal {
+				t.Errorf("RelatedTasks mismatch: %s", diff)
+			}
+			// Supported relations must produce the same task regardless of ignored lines.
+			for kind, tasks := range tt.want {
+				for _, task := range tasks {
+					relType := "PARENT"
+					if kind == models.RelationKindSubtask {
+						relType = "CHILD"
+					}
+					relatedLine := fmt.Sprintf("RELATED-TO;RELTYPE=%s:%s", relType, task.UID)
+					wantTask, wantProps, err := ParseTaskFromVTODO(fmt.Sprintf(calendar, relatedLine))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if diff, equal := messagediff.PrettyDiff(got, wantTask); !equal {
+						t.Errorf("Task differs from supported-relation-only VTODO: %s", diff)
+					}
+					if diff, equal := messagediff.PrettyDiff(gotProps, wantProps); !equal {
+						t.Errorf("Properties differ from supported-relation-only VTODO: %s", diff)
+					}
+				}
 			}
 		})
 	}
