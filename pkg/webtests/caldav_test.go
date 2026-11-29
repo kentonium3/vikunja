@@ -703,6 +703,127 @@ END:VTODO`
 		}, false)
 	})
 
+	putVTODO := func(t *testing.T, e *echo.Echo, uid, relatedLines string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := vtodoHeader + fmt.Sprintf(`BEGIN:VTODO
+UID:%s
+DTSTAMP:20230301T073337Z
+SUMMARY:RELTYPE task %s
+CREATED:20230301T073337Z
+LAST-MODIFIED:20230301T073337Z
+%s
+END:VTODO`, uid, uid, relatedLines) + vtodoFooter
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, body, nil, map[string]string{"project": "36", "task": uid})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusCreated, rec.Result().StatusCode)
+		return rec
+	}
+	taskByUID := func(t *testing.T, uid string) *models.Task {
+		t.Helper()
+		s := db.NewSession()
+		tasks, err := models.GetTasksByUIDs(s, []string{uid}, &testuser15)
+		s.Close() // Release the SQLite connection before a subsequent PUT.
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		return tasks[0]
+	}
+
+	assertParent := func(t *testing.T, child, parent *models.Task) {
+		t.Helper()
+		db.AssertExists(t, "task_relations", map[string]interface{}{
+			"task_id": child.ID, "other_task_id": parent.ID,
+			"relation_kind": models.RelationKindParenttask,
+		}, false)
+		db.AssertExists(t, "task_relations", map[string]interface{}{
+			"task_id": parent.ID, "other_task_id": child.ID,
+			"relation_kind": models.RelationKindSubtask,
+		}, false)
+	}
+
+	t.Run("Fresh SIBLING import stores no relations", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		putVTODO(t, e, "uid_reltype_fresh_b", "")
+		putVTODO(t, e, "uid_reltype_fresh_a", `RELATED-TO;RELTYPE=SIBLING:uid_reltype_fresh_b`)
+		taskA := taskByUID(t, "uid_reltype_fresh_a")
+
+		db.AssertMissing(t, "task_relations", map[string]interface{}{"task_id": taskA.ID})
+		db.AssertMissing(t, "task_relations", map[string]interface{}{"other_task_id": taskA.ID})
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid_reltype_fresh_a"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Result().StatusCode)
+		assert.Contains(t, rec.Body.String(), "UID:uid_reltype_fresh_a")
+		assert.NotContains(t, rec.Body.String(), "RELATED-TO")
+	})
+
+	t.Run("SIBLING-only re-sync preserves existing parent", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		putVTODO(t, e, "uid_reltype_only_b", "")
+		putVTODO(t, e, "uid_reltype_only_a", `RELATED-TO;RELTYPE=PARENT:uid_reltype_only_b`)
+		taskB := taskByUID(t, "uid_reltype_only_b")
+		taskA := taskByUID(t, "uid_reltype_only_a")
+
+		// Pin both seed rows before exercising the update.
+		assertParent(t, taskA, taskB)
+
+		putVTODO(t, e, "uid_reltype_only_a", `RELATED-TO;RELTYPE=SIBLING:uid_reltype_only_b`)
+		assertParent(t, taskA, taskB)
+		countSession := db.NewSession()
+		parentCount, err := countSession.Where("task_id = ? AND relation_kind = ?", taskA.ID, models.RelationKindParenttask).Count(&models.TaskRelation{})
+		countSession.Close()
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, parentCount)
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid_reltype_only_a"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Result().StatusCode)
+		assert.Contains(t, rec.Body.String(), "UID:uid_reltype_only_a")
+		assert.Contains(t, rec.Body.String(), "RELATED-TO;RELTYPE=PARENT:uid_reltype_only_b")
+		assert.NotContains(t, rec.Body.String(), "RELTYPE=SIBLING")
+	})
+
+	t.Run("Mixed SIBLING and PARENT re-sync replaces existing parent", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		putVTODO(t, e, "uid_reltype_mixed_b", "")
+		putVTODO(t, e, "uid_reltype_mixed_c", "")
+		putVTODO(t, e, "uid_reltype_mixed_a", `RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_b`)
+		taskB := taskByUID(t, "uid_reltype_mixed_b")
+		taskC := taskByUID(t, "uid_reltype_mixed_c")
+		taskA := taskByUID(t, "uid_reltype_mixed_a")
+
+		// Pin both seed rows before exercising the update.
+		assertParent(t, taskA, taskB)
+
+		putVTODO(t, e, "uid_reltype_mixed_a", `RELATED-TO;RELTYPE=SIBLING:uid_reltype_mixed_b
+RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_c`)
+
+		assertParent(t, taskA, taskC)
+		countSession := db.NewSession()
+		parentCount, err := countSession.Where("task_id = ? AND relation_kind = ?", taskA.ID, models.RelationKindParenttask).Count(&models.TaskRelation{})
+		countSession.Close()
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, parentCount)
+		db.AssertMissing(t, "task_relations", map[string]interface{}{
+			"task_id":       taskA.ID,
+			"other_task_id": taskB.ID,
+		})
+		db.AssertMissing(t, "task_relations", map[string]interface{}{
+			"task_id":       taskB.ID,
+			"other_task_id": taskA.ID,
+		})
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid_reltype_mixed_a"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Result().StatusCode)
+		assert.Contains(t, rec.Body.String(), "UID:uid_reltype_mixed_a")
+		assert.Contains(t, rec.Body.String(), "RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_c")
+		assert.NotContains(t, rec.Body.String(), "RELTYPE=SIBLING")
+		assert.NotContains(t, rec.Body.String(), "RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_b")
+	})
+
 	t.Run("Delete Subtask", func(t *testing.T) {
 		e, _ := setupTestEnv()
 

@@ -457,13 +457,20 @@ func ParseTaskFromVTODO(content string) (vTask *models.Task, props ParsedVTODOPr
 	}
 
 	for _, c := range relations {
-		var relTypeStr string
-		if _, ok := c.ICalParameters["RELTYPE"]; ok {
-			if len(c.ICalParameters["RELTYPE"]) != 1 {
-				continue
+		// RFC 5545: RELTYPE defaults to PARENT; parameter names and values are case-insensitive.
+		var relTypes []string
+		for key, values := range c.ICalParameters {
+			if strings.EqualFold(key, "RELTYPE") {
+				relTypes = append(relTypes, values...)
 			}
+		}
+		if len(relTypes) > 1 {
+			continue
+		}
 
-			relTypeStr = c.ICalParameters["RELTYPE"][0]
+		relTypeStr := "PARENT"
+		if len(relTypes) == 1 {
+			relTypeStr = strings.ToUpper(relTypes[0])
 		}
 
 		var relationKind models.RelationKind
@@ -473,7 +480,8 @@ func ParseTaskFromVTODO(content string) (vTask *models.Task, props ParsedVTODOPr
 		case "CHILD":
 			relationKind = models.RelationKindSubtask
 		default:
-			relationKind = models.RelationKindParenttask
+			log.Debugf("[CALDAV] Skipping unsupported RELTYPE %q", relTypeStr)
+			continue
 		}
 
 		if vTask.RelatedTasks == nil {
