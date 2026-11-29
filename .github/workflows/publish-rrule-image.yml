@@ -1,0 +1,66 @@
+name: Publish RRULE preview image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Preview release tag
+        required: true
+        type: string
+      qualification_sha256:
+        description: SHA256 of image-qualification.json
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rrule-ghcr-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'kentonium3/vikunja' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare
+        env:
+          TAG: ${{ inputs.tag }}
+          QUALIFICATION_SHA256: ${{ inputs.qualification_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          WORK: ${{ runner.temp }}/rrule-image
+        run: python3 -I .github/scripts/promote_rrule_image.py prepare
+      - name: Install crane
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/crane.tgz" https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
+          echo "0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+      - name: Publish
+        env:
+          TAG: ${{ inputs.tag }}
+          QUALIFICATION_SHA256: ${{ inputs.qualification_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+          WORK: ${{ runner.temp }}/rrule-image
+          CRANE: ${{ runner.temp }}/bin/crane
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 -I .github/scripts/promote_rrule_image.py publish
+      - name: Store publication
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-publication
+          path: ${{ runner.temp }}/rrule-image/publication.json
+          if-no-files-found: error
