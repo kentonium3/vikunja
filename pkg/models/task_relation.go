@@ -59,24 +59,15 @@ const (
  * which has task_id set to the task ID I care about.
  *
  * For example, when I create a relation where I define task 2 as a subtask of task 1, it would actually
- * create two relations. One from Task 2 -> Task 1 with relation kind subtask and one from Task 1 -> Task 2
- * with relation kind parent task.
+ * create two relations. One from Task 1 -> Task 2 with relation kind subtask and one from Task 2 -> Task 1
+ * with relation kind parenttask.
  * When I now want to have all relations task 1 is a part of, I just ask "Give me all relations where
  * task_id = 1".
  */
 
 func (rk RelationKind) isValid() bool {
-	return rk == RelationKindSubtask ||
-		rk == RelationKindParenttask ||
-		rk == RelationKindRelated ||
-		rk == RelationKindDuplicateOf ||
-		rk == RelationKindDuplicates ||
-		rk == RelationKindBlocked ||
-		rk == RelationKindBlocking ||
-		rk == RelationKindPreceeds ||
-		rk == RelationKindFollows ||
-		rk == RelationKindCopiedFrom ||
-		rk == RelationKindCopiedTo
+	_, known := relationKindRegistry[rk]
+	return known
 }
 
 // TaskRelation represents a kind of relation between two tasks
@@ -112,31 +103,8 @@ func (*TaskRelation) TableName() string {
 type RelatedTaskMap map[RelationKind][]*Task
 
 func getInverseRelation(kind RelationKind) RelationKind {
-	switch kind {
-	case RelationKindSubtask:
-		return RelationKindParenttask
-	case RelationKindParenttask:
-		return RelationKindSubtask
-	case RelationKindRelated:
-		return RelationKindRelated
-	case RelationKindDuplicateOf:
-		return RelationKindDuplicates
-	case RelationKindDuplicates:
-		return RelationKindDuplicateOf
-	case RelationKindBlocking:
-		return RelationKindBlocked
-	case RelationKindBlocked:
-		return RelationKindBlocking
-	case RelationKindPreceeds:
-		return RelationKindFollows
-	case RelationKindFollows:
-		return RelationKindPreceeds
-	case RelationKindCopiedFrom:
-		return RelationKindCopiedTo
-	case RelationKindCopiedTo:
-		return RelationKindCopiedFrom
-	case RelationKindUnknown:
-		// Nothing to do
+	if d, known := relationKindRegistry[kind]; known {
+		return d.Inverse
 	}
 	return RelationKindUnknown
 }

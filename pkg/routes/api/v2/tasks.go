@@ -36,7 +36,7 @@ import (
 
 // expandDoc lists the accepted expand values; shared between the by-id and
 // by-index operations so the docs stay in sync.
-const expandDoc = "Embed extra, more expensive data in each task. Repeatable. One of: subtasks, buckets, reactions, comments, comment_count, time_entries_count, is_unread. Expanding can return more tasks than the page limit (subtasks) and inflate the response."
+const expandDoc = "Embed extra, more expensive data in each task. Repeatable. One of: subtasks, buckets, reactions, comments, comment_count, time_entries_count, is_unread, relation_state (advisory hard prerequisite state). Expanding can return more tasks than the page limit (subtasks) and inflate the response."
 
 // parseTaskExpand turns the raw `expand` query values into validated
 // TaskCollectionExpandable entries. Kept package-level for the TaskCollection
@@ -48,6 +48,9 @@ func parseTaskExpand(raw []string) ([]models.TaskCollectionExpandable, error) {
 	}
 	expand := make([]models.TaskCollectionExpandable, 0, len(raw))
 	for _, e := range raw {
+		if e == "relation_state" {
+			continue
+		}
 		v := models.TaskCollectionExpandable(e)
 		if err := v.Validate(); err != nil {
 			return nil, err
@@ -151,7 +154,7 @@ func applyRuleText(task *models.Task, text *string) {
 }
 
 type taskReadOneBody struct {
-	models.Task
+	TaskReadFields
 	MaxPermission  models.Permission `json:"max_permission" readOnly:"true" doc:"The maximum permission the requesting user has on this task (0=read, 1=read/write, 2=admin)."`
 	RepeatsRRule   *string           `json:"repeats_rrule,omitempty" nullable:"true" doc:"The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not."`
 	InitialDueTime string            `json:"initial_due_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" writeOnly:"true" doc:"Time of day, HH:MM in the task's effective zone, to seed the first occurrence of the task's rule when the task has no due date. The server picks the first instance strictly after now and it is stored as due_date. Never stored or returned. Needs a repeat rule after the write (repeat or repeats_rrule, on PATCH including the stored one); refused with 400 when the task has a due date (on PATCH send due_date null to replace one), has no rule, or is done. When no instance exists the task is saved without a due date and the response says why in reason."`
@@ -232,7 +235,7 @@ func taskWrite(task *models.Task, hhmm string) (handler.CObject, *initialDueResu
 
 func tasksRead(ctx context.Context, in *struct {
 	ID     int64    `path:"task" doc:"The numeric id of the task."`
-	Expand []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread" doc:"Embed extra data per task. Repeatable."`
+	Expand []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread,relation_state" doc:"Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state."`
 	Format string   `query:"format" enum:"html,markdown" doc:"How rich-text fields are exchanged. See the API description."`
 	conditional.Params
 }) (*singleReadBody[taskReadOneBody], error) {
@@ -245,13 +248,14 @@ func tasksRead(ctx context.Context, in *struct {
 		return nil, translateDomainError(err)
 	}
 	task := &models.Task{ID: in.ID, Expand: expand}
-	maxPermission, err := handler.DoReadOne(ctx, task, a)
+	adapter := &taskReadAdapter{Task: task, loadState: wantsRelationState(in.Expand)}
+	maxPermission, err := handler.DoReadOne(ctx, adapter, a)
 	if err != nil {
 		return nil, translateDomainError(err)
 	}
-	body := &taskReadOneBody{Task: *task, MaxPermission: models.Permission(maxPermission), RepeatsRRule: ruleTextOf(task)}
-	convertTasksToMarkdown(ctx, &body.Task)
-	return conditionalReadResponse(&in.Params, body, task.Updated, maxPermission)
+	convertTasksToMarkdown(ctx, task)
+	body := &taskReadOneBody{TaskReadFields: projectTask(task, adapter.states), MaxPermission: models.Permission(maxPermission), RepeatsRRule: ruleTextOf(task)}
+	return conditionalTaskReadResponse(&in.Params, body, maxPermission)
 }
 
 type taskReadByIndexResponse struct {
@@ -265,7 +269,7 @@ type taskReadByIndexResponse struct {
 func tasksReadByIndex(ctx context.Context, in *struct {
 	Project string   `path:"project" doc:"A numeric project id or a textual project identifier (e.g. \"PROJ\")."`
 	Index   int64    `path:"index" doc:"The per-project task index."`
-	Expand  []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread" doc:"Embed extra data per task. Repeatable."`
+	Expand  []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread,relation_state" doc:"Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state."`
 	Format  string   `query:"format" enum:"html,markdown" doc:"How rich-text fields are exchanged. See the API description."`
 	conditional.Params
 }) (*taskReadByIndexResponse, error) {
@@ -283,11 +287,12 @@ func tasksReadByIndex(ctx context.Context, in *struct {
 	}
 
 	task := &models.Task{ProjectID: projectID, Index: in.Index, Expand: expand}
-	maxPermission, err := handler.DoReadOne(ctx, task, a)
+	adapter := &taskReadAdapter{Task: task, loadState: wantsRelationState(in.Expand)}
+	maxPermission, err := handler.DoReadOne(ctx, adapter, a)
 	if err == nil {
-		body := &taskReadOneBody{Task: *task, MaxPermission: models.Permission(maxPermission), RepeatsRRule: ruleTextOf(task)}
-		convertTasksToMarkdown(ctx, &body.Task)
-		response, err := conditionalReadResponse(&in.Params, body, task.Updated, maxPermission)
+		convertTasksToMarkdown(ctx, task)
+		body := &taskReadOneBody{TaskReadFields: projectTask(task, adapter.states), MaxPermission: models.Permission(maxPermission), RepeatsRRule: ruleTextOf(task)}
+		response, err := conditionalTaskReadResponse(&in.Params, body, maxPermission)
 		if err != nil {
 			return nil, err
 		}

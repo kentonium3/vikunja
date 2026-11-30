@@ -521,6 +521,12 @@ END:VTODO`
 			"other_task_id": childTask.ID,
 			"relation_kind": models.RelationKindSubtask,
 		}, false)
+		// Preservation controls above pin CalDAV reconciliation and stored directions;
+		// the same tasks must also have the new grouped v2 representation.
+		token := humaTokenFor(t, &testuser15)
+		assertWriterV2Relation(t, e, token, parentTask.ID, childTask.ID, "hierarchy", "subtask", "child")
+		assertWriterV2Relation(t, e, token, childTask.ID, parentTask.ID, "hierarchy", "parenttask", "parent")
+
 	})
 
 	t.Run("Parent re-sync without RELATED-TO preserves child relations", func(t *testing.T) {

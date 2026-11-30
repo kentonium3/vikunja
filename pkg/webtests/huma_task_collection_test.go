@@ -17,10 +17,18 @@
 package webtests
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/modules/auth"
+	xormlog "xorm.io/xorm/log"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -270,4 +278,139 @@ func TestHumaTaskCollection_Buckets(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
 		assert.Contains(t, rec.Body.String(), `testbucket1`)
 	})
+}
+
+func TestHumaTaskRelations_FlatLists(t *testing.T) {
+	for _, path := range []string{"/api/v2/tasks", "/api/v2/projects/1/tasks", "/api/v2/projects/1/views/1/tasks", "/api/v2/projects/1/views/4/tasks"} {
+		t.Run(path, func(t *testing.T) {
+			e, token := wp04Fixture(t)
+			wp04Relation(t, e, token, "blocked")
+			wp04Relation(t, e, token, "follows")
+			url := path + "?q=wp04&sort_by=id&order_by=asc&per_page=1&page=1"
+			_, body := readTaskJSON(t, e, token, url)
+			assert.Equal(t, float64(2), body["total"])       //nolint:testifylint // JSON integer values must match exactly.
+			assert.Equal(t, float64(1), body["page"])        //nolint:testifylint // JSON integer values must match exactly.
+			assert.Equal(t, float64(1), body["per_page"])    //nolint:testifylint // JSON integer values must match exactly.
+			assert.Equal(t, float64(2), body["total_pages"]) //nolint:testifylint // JSON integer values must match exactly.
+			items := body["items"].([]any)
+			require.Len(t, items, 1)
+			task := items[0].(map[string]any)
+			assert.NotContains(t, task, "blocking_count")
+			assert.NotContains(t, task, "is_blocked")
+			groups := wp04Groups(t, task)
+			require.Len(t, groups["dependency"], 2)
+			expanded, expandedBody := readTaskJSON(t, e, token, url+"&expand=relation_state")
+			expandedTask := expandedBody["items"].([]any)[0].(map[string]any)
+			wp04State(t, expandedTask, 1) // prerequisite is outside the returned page
+			assert.Equal(t, groups, wp04Groups(t, expandedTask))
+			repeat := humaRequest(t, e, http.MethodGet, url+"&expand=relation_state", "", token, "")
+			assert.JSONEq(t, expanded.Body.String(), repeat.Body.String())
+		})
+	}
+}
+
+func TestHumaTaskRelations_BucketBoundary(t *testing.T) {
+	e, token := wp04Fixture(t)
+	path := "/api/v2/projects/1/views/4/buckets/tasks"
+	raw := humaRequest(t, e, http.MethodGet, path, "", token, "")
+	require.Equal(t, http.StatusOK, raw.Code, raw.Body.String())
+	assert.NotContains(t, raw.Body.String(), `"relations":`)
+	assert.NotContains(t, raw.Body.String(), `"blocking_count":`)
+	refused := humaRequest(t, e, http.MethodGet, path+"?expand=relation_state", "", token, "")
+	assert.Equal(t, http.StatusUnprocessableEntity, refused.Code)
+	_, flat := readTaskJSON(t, e, token, "/api/v2/projects/1/views/4/tasks?expand=relation_state")
+	items := flat["items"].([]any)
+	require.NotEmpty(t, items)
+	wp04Groups(t, items[0].(map[string]any))
+}
+
+// Count the entire real HTTP request, including authorization and project access
+// resolution. Each matched request gets its ordinary fresh handler session.
+func TestHumaTaskRelations_QueryCost(t *testing.T) {
+	for _, size := range []int{2, 2000} {
+		for _, principal := range []string{"user", "link-share"} {
+			for _, pageSize := range []int{1, 50} {
+				t.Run(fmt.Sprintf("tasks=%d/%s/page=%d", size, principal, pageSize), func(t *testing.T) {
+					e, token := wp04Fixture(t)
+					s := db.NewSession()
+					if size == 2000 {
+						tasks := make([]*models.Task, 0, 1998)
+						for i := 2; i < size; i++ {
+							tasks = append(tasks, &models.Task{ID: int64(9000 + i), Index: int64(9000 + i), ProjectID: 1, Title: "wp04 volume", CreatedByID: 1})
+						}
+						for start := 0; start < len(tasks); start += 10 {
+							end := min(start+10, len(tasks))
+							_, err := s.Insert(tasks[start:end])
+							require.NoError(t, err)
+						}
+					}
+					links := make([]*models.TaskRelation, 0, size*5)
+					for i := 0; i < size; i++ {
+						for j := 1; j <= 5; j++ {
+							links = append(links, &models.TaskRelation{TaskID: int64(9000 + i), OtherTaskID: int64(9000 + (i+j)%size), RelationKind: models.RelationKindBlocked, CreatedByID: 1})
+						}
+					}
+					for start := 0; start < len(links); start += 100 {
+						end := min(start+100, len(links))
+						_, err := s.Insert(links[start:end])
+						require.NoError(t, err)
+					}
+					require.NoError(t, s.Commit())
+					engine := s.Engine()
+					require.NoError(t, s.Close())
+					if principal == "link-share" {
+						shareToken, err := auth.NewLinkShareJWTAuthtoken(&models.LinkSharing{ID: 1, Hash: "test", ProjectID: 1, Permission: models.PermissionRead})
+						require.NoError(t, err)
+						token = shareToken
+					}
+					// Warm the session-auth cache before either whole-handler measurement
+					// so neither request pays unrelated cold authentication queries. Handler read
+					// sessions and their project-access memoization remain fresh.
+					warm := humaRequest(t, e, http.MethodGet, "/api/v2/projects/1/tasks?q=wp04&per_page=1", "", token, "")
+					require.Equal(t, http.StatusOK, warm.Code, warm.Body.String())
+					var sql bytes.Buffer
+					old := engine.Logger()
+					logger := xormlog.NewSimpleLogger(&sql)
+					logger.ShowSQL(true)
+					engine.SetLogger(logger)
+					t.Cleanup(func() { engine.SetLogger(old) })
+					for _, empty := range []bool{false, true} {
+						query := "wp04"
+						if empty {
+							query = "wp04-no-such-task"
+						}
+						path := fmt.Sprintf("/api/v2/projects/1/tasks?q=%s&per_page=%d", query, pageSize)
+						sql.Reset()
+						plain := humaRequest(t, e, http.MethodGet, path, "", token, "")
+						require.Equal(t, http.StatusOK, plain.Code, plain.Body.String())
+						baseline := sql.String()
+						require.Contains(t, baseline, "[SQL]", "prove instrumentation is active")
+						assert.Zero(t, strings.Count(strings.ToUpper(baseline), "COUNT(DISTINCT"))
+						sql.Reset()
+						expanded := humaRequest(t, e, http.MethodGet, path+"&expand=relation_state", "", token, "")
+						expandedSQL := sql.String()
+						require.Equal(t, http.StatusOK, expanded.Code, expanded.Body.String())
+						delta, aggregates := 1, 1
+						if empty {
+							delta, aggregates = 0, 0
+						}
+						assert.Equal(t, delta, strings.Count(expandedSQL, "[SQL]")-strings.Count(baseline, "[SQL]"), "entire handler SQL delta; access resolution must be reused\nplain: %s\nexpanded: %s", baseline, expandedSQL)
+						assert.Equal(t, aggregates, strings.Count(strings.ToUpper(expandedSQL), "COUNT(DISTINCT"))
+						items := wp04Object(t, expanded)["items"].([]any)
+						if empty {
+							assert.Empty(t, items)
+						} else {
+							require.NotEmpty(t, items)
+							wp04Groups(t, items[0].(map[string]any))
+							expected := 5
+							if size == 2 {
+								expected = 2
+							} // historical self row and one distinct other ID
+							wp04State(t, items[0].(map[string]any), expected)
+						}
+					}
+				})
+			}
+		}
+	}
 }

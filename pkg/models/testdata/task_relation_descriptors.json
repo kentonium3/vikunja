@@ -1,0 +1,105 @@
+[
+  {
+    "kind": "blocked",
+    "concern": "dependency",
+    "role": "prerequisite",
+    "strength": "hard",
+    "inverse": "blocking",
+    "canonical_kind": "blocking",
+    "reverse_endpoints": true,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "blocking",
+    "concern": "dependency",
+    "role": "dependant",
+    "strength": "hard",
+    "inverse": "blocked",
+    "canonical_kind": "blocking",
+    "reverse_endpoints": false,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "copiedfrom",
+    "concern": "lineage",
+    "role": "source",
+    "inverse": "copiedto",
+    "canonical_kind": "copiedfrom",
+    "reverse_endpoints": false,
+    "offered_in_picker": false
+  },
+  {
+    "kind": "copiedto",
+    "concern": "lineage",
+    "role": "copy",
+    "inverse": "copiedfrom",
+    "canonical_kind": "copiedfrom",
+    "reverse_endpoints": true,
+    "offered_in_picker": false
+  },
+  {
+    "kind": "duplicateof",
+    "concern": "duplication",
+    "role": "canonical",
+    "inverse": "duplicates",
+    "canonical_kind": "duplicateof",
+    "reverse_endpoints": false,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "duplicates",
+    "concern": "duplication",
+    "role": "duplicate",
+    "inverse": "duplicateof",
+    "canonical_kind": "duplicateof",
+    "reverse_endpoints": true,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "follows",
+    "concern": "dependency",
+    "role": "predecessor",
+    "strength": "soft",
+    "inverse": "precedes",
+    "canonical_kind": "precedes",
+    "reverse_endpoints": true,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "parenttask",
+    "concern": "hierarchy",
+    "role": "parent",
+    "inverse": "subtask",
+    "canonical_kind": "subtask",
+    "reverse_endpoints": true,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "precedes",
+    "concern": "dependency",
+    "role": "successor",
+    "strength": "soft",
+    "inverse": "follows",
+    "canonical_kind": "precedes",
+    "reverse_endpoints": false,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "related",
+    "concern": "association",
+    "role": "related",
+    "inverse": "related",
+    "canonical_kind": "related",
+    "reverse_endpoints": false,
+    "offered_in_picker": true
+  },
+  {
+    "kind": "subtask",
+    "concern": "hierarchy",
+    "role": "child",
+    "inverse": "parenttask",
+    "canonical_kind": "subtask",
+    "reverse_endpoints": false,
+    "offered_in_picker": true
+  }
+]

@@ -25,8 +25,12 @@ import (
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/modules/migration"
+	"code.vikunja.io/api/pkg/user"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -874,5 +878,46 @@ func TestTodoistDueStringToRRule(t *testing.T) {
 			result := todoistDueStringToRRule(tc.dueString, tc.lang)
 			assert.Equal(t, tc.expected, result)
 		})
+	}
+}
+
+func TestTodoistWriterCompatibility(t *testing.T) {
+	config.InitDefaultConfig()
+	files.InitTests()
+	user.InitTests()
+	models.SetupTests()
+	events.Fake()
+	db.LoadAndAssertFixtures(t)
+	u := &user.User{ID: 1}
+
+	input := &sync{}
+	require.NoError(t, json.Unmarshal([]byte(`{"projects":[{"id":"100","name":"Writer hierarchy"}],"items":[{"id":"10","project_id":"100","content":"Parent"},{"id":"20","parent_id":"10","project_id":"100","content":"Child"}]}`), input))
+	structure, err := convertTodoistToVikunja(input, nil)
+	require.NoError(t, err)
+	require.Len(t, structure, 2)
+	require.Len(t, structure[1].Tasks, 1)
+	parent := &structure[1].Tasks[0].Task
+	require.Len(t, parent.RelatedTasks[models.RelationKindSubtask], 1)
+	child := parent.RelatedTasks[models.RelationKindSubtask][0]
+	// Preservation control: actual Todoist conversion writes parent -> child subtask.
+	assert.Equal(t, "Parent", parent.Title)
+	assert.Equal(t, "Child", child.Title)
+
+	require.NoError(t, migration.InsertFromStructure(structure, u))
+	s := db.NewSession()
+	defer s.Close()
+	for _, edge := range []struct {
+		from, to *models.Task
+		kind     models.RelationKind
+		role     models.RelationRole
+	}{
+		{parent, child, models.RelationKindSubtask, "child"},
+		{child, parent, models.RelationKindParenttask, "parent"},
+	} {
+		// Preservation control: both original stored directions survive the actual import.
+		db.AssertExists(t, "task_relations", map[string]interface{}{"task_id": edge.from.ID, "other_task_id": edge.to.ID, "relation_kind": edge.kind}, false)
+		read := &models.Task{ID: edge.from.ID}
+		require.NoError(t, read.ReadOne(s, u))
+		assert.Equal(t, []models.TaskRelationReference{{OtherTaskID: edge.to.ID, Kind: edge.kind, Role: edge.role}}, models.GroupTaskRelations(read.RelatedTasks).Hierarchy)
 	}
 }

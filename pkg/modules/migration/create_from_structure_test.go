@@ -864,3 +864,30 @@ func TestInsertFromStructureRejectsViewTaskFanOut(t *testing.T) {
 	require.ErrorAs(t, err, &limitErr)
 	db.AssertMissing(t, "projects", map[string]interface{}{"title": "view fan-out project"})
 }
+
+func TestStructureWriterCompatibility(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	u := &user.User{ID: 1}
+	structure := []*models.ProjectWithTasksAndBuckets{
+		{Project: models.Project{Title: "Reference source"}, Tasks: []*models.TaskWithComments{{Task: models.Task{ID: 100, Title: "Parent", RelatedTasks: models.RelatedTaskMap{models.RelationKindSubtask: {{ID: 200}, {ID: 999999}}}}}}},
+		{Project: models.Project{Title: "Reference target"}, Tasks: []*models.TaskWithComments{{Task: models.Task{ID: 200, Title: "Child"}}}},
+	}
+	require.NoError(t, InsertFromStructure(structure, u))
+	parent, child := &structure[0].Tasks[0].Task, &structure[1].Tasks[0].Task
+	s := db.NewSession()
+	defer s.Close()
+	// Preservation controls: forward references resolve across the complete structure;
+	// missing pending references are skipped, rather than linked to existing task IDs.
+	rows := []*models.TaskRelation{}
+	require.NoError(t, s.Where("task_id = ?", parent.ID).Find(&rows))
+	require.Len(t, rows, 1)
+	assert.Equal(t, child.ID, rows[0].OtherTaskID)
+	assert.Equal(t, models.RelationKindSubtask, rows[0].RelationKind)
+	db.AssertExists(t, "task_relations", map[string]interface{}{"task_id": child.ID, "other_task_id": parent.ID, "relation_kind": models.RelationKindParenttask}, false)
+	require.NoError(t, parent.ReadOne(s, u))
+	assert.Equal(t, []models.TaskRelationReference{{OtherTaskID: child.ID, Kind: models.RelationKindSubtask, Role: "child"}}, models.GroupTaskRelations(parent.RelatedTasks).Hierarchy)
+	// Preservation control: direct batch writer rejects an out-of-batch target.
+	// The successful InsertFromStructure above is the positive control for this fixture.
+	parent.RelatedTasks = models.RelatedTaskMap{models.RelationKindSubtask: {child}}
+	require.ErrorContains(t, models.CreateTaskRelationsForImport(s, []*models.Task{parent}, u), "not part of the imported batch")
+}
