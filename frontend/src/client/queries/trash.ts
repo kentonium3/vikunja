@@ -19,15 +19,16 @@ import {
 	type TrashCount,
 	type TrashedSubProject,
 } from '@/client/generated'
+import {assertClientRequestContext, isClientRequestContextCurrent} from '@/client/requestContext'
 import {contextMutationOptions} from './contextMutation'
 import {removeFromPages, toPaginated, type Paginated} from './pagination'
 import {
 	normalizeTask,
 	taskKeys,
-	taskQuery,
+	discoverTaskDependants,
 	type TaskResponse,
 } from './tasks'
-import {insertTaskIntoBoards, invalidateTaskMembership} from './taskCache'
+import {insertTaskIntoBoards, invalidateTaskMembership, refreshDependantDetails} from './taskCache'
 import {timeEntryKeys} from './timeEntries'
 import {
 	normalizeProject,
@@ -134,16 +135,20 @@ function removeTrashedTask(client: QueryClient, id: number) {
 
 export function restoreTaskMutationOptions() {
 	return contextMutationOptions({
-		mutationFn: async (id: number, {client}) => {
+		mutationFn: async (id: number, {client, request}) => {
 			const {data} = await tasksRestore({path: {task: id}})
-			// The restore response lacks labels, assignees and the identifier the card shows.
+			assertClientRequestContext(request)
 			try {
-				return await client.fetchQuery({
-					...taskQuery(id),
-					staleTime: 0,
-				})
-			} catch {
-				return normalizeTask(data)
+				const {blocker, dependantIDs} = await discoverTaskDependants(id, request)
+				await refreshDependantDetails(client, dependantIDs, request)
+				return blocker
+			} catch (cause) {
+				// Restore succeeded: retain the fallback card, but surface incomplete refresh.
+				if (isClientRequestContextCurrent(request)) {
+					removeTrashedTask(client, id)
+					insertTaskIntoBoards(client, normalizeTask(data))
+				}
+				throw cause
 			}
 		},
 		onSuccess: (restored, id, client) => {

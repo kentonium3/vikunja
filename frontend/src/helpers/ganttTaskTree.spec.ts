@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest'
+import {relationChoices} from './relationChoices'
 import {buildGanttTaskTree} from './ganttTaskTree'
 import type {Task as ITask} from '@/client/generated'
 import {normalizeTask, type TaskResponse} from '@/client/queries/tasks'
@@ -199,5 +200,50 @@ describe('buildGanttTaskTree', () => {
 		expect(result).toHaveLength(3)
 		expect(result[0].derivedStartDate?.toISOString()).toContain('2026-03-05')
 		expect(result[0].derivedEndDate?.toISOString()).toContain('2026-03-20')
+	})
+})
+
+describe('raw hierarchy compatibility', () => {
+	it('retains five levels, 50 children and all parent headers with a typed hierarchy control', () => {
+		const tasks = new Map<number, TaskResponse>()
+		for (let id = 10; id <= 14; id++) {
+			tasks.set(id, makeTask(id, {related_tasks: {
+				parenttask: id === 10 ? [] : [makeTask(id - 1)],
+				subtask: id === 14 ? [] : [makeTask(id + 1)],
+			}}))
+		}
+		const children = Array.from({length: 50}, (_, i) => makeTask(100 + i, {
+			related_tasks: {parenttask: [makeTask(14), makeTask(900), makeTask(901)]},
+		}))
+		tasks.get(14)!.related_tasks.subtask = children
+		for (const child of children) tasks.set(child.id, child)
+		for (const id of [900, 901]) tasks.set(id, makeTask(id, {related_tasks: {subtask: children}}))
+		const rows = buildGanttTaskTree(tasks)
+		expect(rows).toHaveLength(57)
+		expect(rows.slice(0, 5).map(r => [r.task.id, r.indentLevel])).toEqual([[10, 0], [11, 1], [12, 2], [13, 3], [14, 4]])
+		expect(rows[4].childIds).toEqual(children.map(c => c.id))
+		expect(rows.slice(5, 55).every(r => r.indentLevel === 4)).toBe(true)
+		expect(children[0].related_tasks.parenttask?.map(t => t.id)).toEqual([14, 900, 901])
+		for (const id of [900, 901]) expect(rows.find(r => r.task.id === id)?.childIds).toEqual(children.map(c => c.id))
+		// Positive control: the hierarchy descriptor preserves raw direction.
+		expect(relationChoices.parenttask).toMatchObject({concern: 'hierarchy', role: 'parent', inverse: 'subtask'})
+	})
+
+	it('terminates rootless cycles and orphan fallback while preserving a normal nested control', () => {
+		const tasks = new Map([
+			[19, makeTask(19, {related_tasks: {subtask: [makeTask(73)]}})],
+			[73, makeTask(73, {related_tasks: {parenttask: [makeTask(19)]}})],
+			[80, makeTask(80, {related_tasks: {parenttask: [makeTask(81)], subtask: [makeTask(81)]}})],
+			[81, makeTask(81, {related_tasks: {parenttask: [makeTask(80)], subtask: [makeTask(80)]}})],
+			[90, makeTask(90, {related_tasks: {parenttask: [makeTask(999)]}})],
+			// A missing inverse: parent is present but never lists this child.
+			[91, makeTask(91, {related_tasks: {parenttask: [makeTask(19)]}})],
+		])
+		const start = performance.now()
+		const rows = buildGanttTaskTree(tasks)
+		expect(performance.now() - start).toBeLessThan(1000)
+		expect(rows.map(r => r.task.id).sort((a, b) => a - b)).toEqual([19, 73, 80, 81, 90, 91])
+		expect(rows.find(r => r.task.id === 73)?.indentLevel).toBe(1)
+		expect(rows.filter(r => [80, 81, 90, 91].includes(r.task.id)).every(r => r.indentLevel === 0)).toBe(true)
 	})
 })

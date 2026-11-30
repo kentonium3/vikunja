@@ -65,7 +65,7 @@ import {useI18n} from 'vue-i18n'
 import {useElementHover} from '@vueuse/core'
 import {useRouter} from 'vue-router'
 
-import {RELATION_KIND} from '@/types/IRelationKind'
+import {relationChoices} from '@/helpers/relationChoices'
 import type {Task as ITask} from '@/client/generated'
 
 import Expandable from '@/components/base/Expandable.vue'
@@ -211,7 +211,7 @@ async function addTask() {
 			const rel = await createRelationMutation.mutateAsync({
 				taskId: createdTask.id!,
 				other_task_id: createdParentTask.id,
-				relation_kind: RELATION_KIND.PARENTTASK,
+				relation_kind: relationChoices.parenttask.kind,
 			})
 
 			return rel

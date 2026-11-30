@@ -1,4 +1,4 @@
-import {describe, it, expect, vi} from 'vitest'
+import {beforeEach, describe, it, expect, vi} from 'vitest'
 import {QueryClient, QueryObserver} from '@tanstack/vue-query'
 import {
 	deleteProjectMutationOptions,
@@ -15,7 +15,7 @@ import {
 } from './trash'
 import {timeEntryKeys} from './timeEntries'
 import {kanbanKeys, normalizeBucket, type BoardData} from './kanban'
-import {taskKeys} from './tasks'
+import {taskQuery, taskKeys} from './tasks'
 import {
 	normalizeProject,
 	projectKeys,
@@ -111,6 +111,7 @@ it('drops a restored task from the trash and marks time entries stale', async ()
 	})
 	sdk.tasksRead.mockResolvedValue({
 		data: {
+			relations: {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []},
 			id: 2,
 			title: 'restore',
 		},
@@ -193,6 +194,7 @@ it('patches the restored card into scrolled boards and refetches only filter boa
 	})
 	sdk.tasksRead.mockResolvedValue({
 		data: {
+			relations: {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []},
 			id: 2,
 			title: 'restore',
 			project_id: 5,
@@ -243,6 +245,7 @@ it('patches the restored card with the full task detail', async () => {
 	})
 	sdk.tasksRead.mockResolvedValue({
 		data: {
+			relations: {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []},
 			id: 2,
 			project_id: 5,
 			identifier: 'P-2',
@@ -264,26 +267,31 @@ it('patches the restored card with the full task detail', async () => {
 	})
 })
 
-it('falls back to the restore response when the task detail fails', async () => {
+it('keeps the fallback restored card but surfaces incomplete discovery', async () => {
+	const {success} = await import('@/message')
+	vi.mocked(success).mockClear()
+	vi.mocked(error).mockClear()
 	const client = new QueryClient()
 	seedTrash(client)
+	client.setQueryData(projectKeys.detail(1), {id: 1, views: [{id: 2, bucket_configuration_mode: 'manual', default_bucket_id: 3}]})
+	const board = kanbanKeys.board(1, 2)
+	client.setQueryData(board, {buckets: [normalizeBucket({id: 3, tasks: []})], pages: {3: 2}})
 	sdk.tasksRestore.mockResolvedValue({
 		data: {
 			id: 2,
+			project_id: 1,
 			title: 'restore',
 		},
 	})
-	sdk.tasksRead.mockRejectedValue(new Error('network'))
+	const cause = new Error('network')
+	sdk.tasksRead.mockRejectedValue(cause)
 
-	const restored = await client.getMutationCache().build(client, restoreTaskMutationOptions()).execute(2)
-
-	expect(restored).toMatchObject({
-		id: 2,
-		title: 'restore',
-		labels: [],
-	})
-	expect(error).not.toHaveBeenCalled()
+	// Preserve fallback/error behavior without reporting discovery complete.
+	await expect(client.getMutationCache().build(client, restoreTaskMutationOptions()).execute(2)).rejects.toBe(cause)
+	expect(client.getQueryData<BoardData>(board)?.buckets[0].tasks[0]).toMatchObject({id: 2, title: 'restore', labels: []})
+	expect(error).toHaveBeenCalledWith(cause)
 	expect(client.getQueryData(trashKeys.taskList(1))).toMatchObject({items: [{id: 1}]})
+	expect(success).not.toHaveBeenCalled()
 })
 
 it('drops a permanently deleted task from the trash', async () => {
@@ -511,5 +519,38 @@ describe('trashDaysLeft', () => {
 	})
 	it('never goes below zero', () => {
 		expect(trashDaysLeft('2025-01-01T00:00:00Z', now)).toBe(0)
+	})
+})
+
+describe('restored blocker discovery', () => {
+	beforeEach(() => vi.resetAllMocks())
+	it('discovers from the restored blocker after a dependant was fetched during trash and awaits its server state', async () => {
+		const client = new QueryClient({defaultOptions: {queries: {retry: false}}})
+		const query = taskQuery(2, ['relation_state'] as never)
+		// While blocker 1 was trashed, the server omitted that link from task 2.
+		sdk.tasksRead.mockResolvedValueOnce({data: {id: 2, relations: {dependency: []}, blocking_count: 0, is_blocked: false}})
+		await client.fetchQuery(query)
+		const observer = new QueryObserver(client, {queryKey: query.queryKey, queryFn: query.queryFn, staleTime: Infinity})
+		const stop = observer.subscribe(() => {})
+		let release!: (value: {data: object}) => void
+		const refresh = new Promise<{data: object}>(resolve => { release = resolve })
+		sdk.tasksRestore.mockResolvedValue({data: {id: 1}})
+		sdk.tasksRead.mockImplementation(({path}) => path.task === 1
+			? Promise.resolve({data: {id: 1, relations: {dependency: [{other_task_id: 2, role: 'dependant', strength: 'hard', relation_kind: 'blocking'}]}}})
+			: refresh)
+		let settled = false
+		const pending = client.getMutationCache().build(client, restoreTaskMutationOptions()).execute(1).finally(() => { settled = true })
+		try {
+			await vi.waitFor(() => expect(sdk.tasksRead).toHaveBeenCalledWith(expect.objectContaining({path: {task: 1}})))
+			expect(sdk.tasksRestore.mock.invocationCallOrder[0]).toBeLessThan(sdk.tasksRead.mock.invocationCallOrder[1])
+			await vi.waitFor(() => expect(sdk.tasksRead).toHaveBeenCalledWith(expect.objectContaining({path: {task: 2}, query: {expand: ['relation_state']}})))
+			// The initial fetch is also task 2: use total calls to prove the post-restore refetch.
+			await vi.waitFor(() => expect(sdk.tasksRead.mock.calls.filter(([arg]) => arg.path.task === 2)).toHaveLength(2))
+			expect(settled).toBe(false)
+			expect(client.getQueryData(query.queryKey)).toMatchObject({blocking_count: 0, is_blocked: false})
+			release({data: {id: 2, blocking_count: 5, is_blocked: true}})
+			await pending
+			expect(client.getQueryData(query.queryKey)).toMatchObject({blocking_count: 5, is_blocked: true})
+		} finally { release({data: {id: 2}}); await pending.catch(() => {}); stop(); client.clear() }
 	})
 })

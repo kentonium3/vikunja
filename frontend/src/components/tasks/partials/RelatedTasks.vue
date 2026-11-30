@@ -12,7 +12,13 @@
 			:shadow="false"
 			@click="showNewRelationForm = !showNewRelationForm"
 		/>
-		<transition-group name="fade">
+		<transition-group
+			v-if="editEnabled && showCreate"
+			name="fade"
+			tag="div"
+			role="group"
+			:aria-label="$t('task.relation.new')"
+		>
 			<template v-if="editEnabled && showCreate">
 				<label
 					key="label"
@@ -37,6 +43,7 @@
 				</label>
 				<div
 					key="field-search"
+					ref="relationSearch"
 					class="field task-relation-search-field"
 				>
 					<Multiselect
@@ -81,23 +88,24 @@
 					class="field has-addons mbe-4"
 				>
 					<div class="control is-expanded">
-						<div class="select is-fullwidth has-defaults">
-							<select
-								v-model="newTaskRelation.kind"
-								:aria-label="$t('task.relation.select')"
+						<span class="label">{{ $t(`task.relation.kinds.${newTaskRelation.kind}`, 1) }}</span>
+						<fieldset v-if="selectedChoice.concern === 'dependency'">
+							<legend class="label">
+								{{ $t('task.relation.strength') }}
+							</legend>
+							<label
+								v-for="strength in ['hard', 'soft'] as const"
+								:key="strength"
 							>
-								<option value="unset">
-									{{ $t('task.relation.select') }}
-								</option>
-								<option
-									v-for="rk in RELATION_KINDS"
-									:key="`option_${rk}`"
-									:value="rk"
+								<input
+									v-model="dependencyStrength"
+									:name="dependencyStrengthName"
+									type="radio"
+									:value="strength"
 								>
-									{{ $t(`task.relation.kinds.${rk}`, 1) }}
-								</option>
-							</select>
-						</div>
+								{{ $t(`task.relation.${strength}`) }}
+							</label>
+						</fieldset>
 					</div>
 					<div class="control">
 						<XButton @click="addTaskRelation()">
@@ -108,57 +116,82 @@
 			</template>
 		</transition-group>
 
-		<div
-			v-for="rts in mappedRelatedTasks"
-			:key="rts.kind"
-			class="related-tasks"
+		<section
+			v-for="section in sections"
+			:key="section.concern"
+			role="region"
+			:aria-label="$t(`task.relation.concerns.${section.concern}`)"
 		>
-			<span class="title">{{ rts.title }}</span>
-			<div class="tasks">
-				<div
-					v-for="task in rts.tasks"
-					:key="task.id"
-					class="task"
+			<h3 class="title">
+				{{ $t(`task.relation.concerns.${section.concern}`) }}
+			</h3>
+			<template v-if="editEnabled">
+				<XButton
+					v-for="choice in section.choices"
+					:key="choice.kind"
+					variant="secondary"
+					@click="selectChoice(choice)"
 				>
-					<div class="is-flex is-align-items-center">
-						<FancyCheckbox
-							:model-value="task.done ?? false"
-							class="task-done-checkbox"
-							@update:modelValue="toggleTaskDone({...task, done: $event})"
-						/>
-						<RouterLink
-							:to="{ name: route.name as string, params: { id: task.id }, state: { backdropView: route.fullPath } }"
-							:class="{ 'is-strikethrough': task.done}"
-						>
-							<span
-								v-if="task.project_id !== projectId"
-								class="different-project"
+					{{ $t(`task.relation.actions.${choice.role}`) }}
+				</XButton>
+			</template>
+
+			<div
+				v-for="rts in section.groups"
+				:key="rts.kind"
+				class="related-tasks"
+			>
+				<span class="title">{{ rts.title }}</span>
+				<div
+					class="tasks"
+					role="list"
+				>
+					<div
+						v-for="task in rts.tasks"
+						:key="task.id"
+						role="listitem"
+						class="task"
+					>
+						<div class="is-flex is-align-items-center">
+							<FancyCheckbox
+								:model-value="task.done ?? false"
+								class="task-done-checkbox"
+								@update:modelValue="toggleTaskDone({...task, done: $event})"
+							/>
+							<RouterLink
+								:to="{ name: route.name as string, params: { id: task.id }, state: { backdropView: route.fullPath } }"
+								:class="{ 'is-strikethrough': task.done}"
 							>
 								<span
-									v-if="projectList.projects[task.project_id ?? 0]?.title"
-									v-tooltip="$t('task.relation.differentProject')"
+									v-if="task.project_id !== projectId"
+									class="different-project"
 								>
-									{{ projectList.projects[task.project_id ?? 0]?.title }} >
+									<span
+										v-if="projectList.projects[task.project_id ?? 0]?.title"
+										v-tooltip="$t('task.relation.differentProject')"
+									>
+										{{ projectList.projects[task.project_id ?? 0]?.title }} >
+									</span>
 								</span>
-							</span>
-							<span class="task-identifier">{{ getTaskIdentifier(task) }}</span>
-							{{ task.title }}
-						</RouterLink>
+								<span class="task-identifier">{{ getTaskIdentifier(task) }}</span>
+								{{ task.title }}
+							</RouterLink>
+						</div>
+						<BaseButton
+							v-if="editEnabled && isRelationKind(rts.kind)"
+							class="remove"
+							:aria-label="$t('task.relation.delete')"
+							@click="setRelationToDelete({
+								relation_kind: rts.kind,
+								other_task_id: task.id
+							})"
+						>
+							<Icon icon="trash-alt" />
+						</BaseButton>
 					</div>
-					<BaseButton
-						v-if="editEnabled"
-						class="remove"
-						:aria-label="$t('task.relation.delete')"
-						@click="setRelationToDelete({
-							relation_kind: rts.kind,
-							other_task_id: task.id
-						})"
-					>
-						<Icon icon="trash-alt" />
-					</BaseButton>
 				</div>
 			</div>
-		</div>
+		</section>
 		<p
 			v-if="showNoRelationsNotice && Object.keys(relatedTasks).length === 0"
 			class="none"
@@ -186,7 +219,7 @@
 </template>
 
 <script setup lang="ts">
-import {ref, reactive, computed} from 'vue'
+import {ref, reactive, computed, nextTick, useId} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {useRoute} from 'vue-router'
 
@@ -196,7 +229,8 @@ import {useCreateTaskRelationMutation, useDeleteTaskRelationMutation, useUpdateT
 import {createTaskDraft, getTaskIdentifier} from '@/helpers/task'
 import type {Task as ITask} from '@/client/generated'
 import type {TaskRelation as ITaskRelation} from '@/client/generated'
-import {RELATION_KINDS, type IRelationKind} from '@/types/IRelationKind'
+import {relationChoices, pickerChoiceForDefault, relationDisplay, isRelationKind, type RelationKind, type RelationChoice, type RelationConcern} from '@/helpers/relationChoices'
+import type {TaskReadOneBody, TaskRelationReference} from '@/client/generated'
 
 
 import CustomTransition from '@/components/misc/CustomTransition.vue'
@@ -214,11 +248,13 @@ import {playPopSound} from '@/helpers/playPop'
 const props = withDefaults(defineProps<{
 	taskId: number,
 	initialRelatedTasks?: ITask['related_tasks'],
+	relations?: TaskReadOneBody['relations'],
 	showNoRelationsNotice?: boolean,
 	projectId: number,
 	editEnabled: boolean,
 }>(), {
 	initialRelatedTasks: () => ({}),
+	relations: undefined,
 	showNoRelationsNotice: false,
 })
 
@@ -227,9 +263,10 @@ const updateTask = useUpdateTaskMutation()
 const projectList = useProjects()
 const authStore = useAuthStore()
 const route = useRoute()
+const dependencyStrengthName = useId()
 const {t} = useI18n({useScope: 'global'})
 
-type TaskRelation = {kind: IRelationKind, task: ITask}
+type TaskRelation = {kind: RelationKind, task: ITask}
 
 const createRelation = useCreateTaskRelationMutation()
 const deleteRelation = useDeleteTaskRelationMutation()
@@ -238,7 +275,7 @@ const isSaving = useDelayedLoading(() => createRelation.isPending.value || delet
 const relatedTasks = computed(() => props.initialRelatedTasks ?? {})
 
 const newTaskRelation: TaskRelation = reactive({
-	kind: authStore.settings.frontend_settings.default_task_relation_type as IRelationKind,
+	kind: pickerChoiceForDefault(authStore.settings.frontend_settings.default_task_relation_type).kind,
 	task: createTaskDraft(),
 })
 
@@ -286,27 +323,59 @@ function sortTasksForRelationSearch(tasks: ITask[]) {
 	})
 }
 
-const mapRelationKindsTitleGetter = computed(() => ({
-	'subtask': (count: number) => t('task.relation.kinds.subtask', count),
-	'parenttask': (count: number) => t('task.relation.kinds.parenttask', count),
-	'related': (count: number) => t('task.relation.kinds.related', count),
-	'duplicateof': (count: number) => t('task.relation.kinds.duplicateof', count),
-	'duplicates': (count: number) => t('task.relation.kinds.duplicates', count),
-	'blocking': (count: number) => t('task.relation.kinds.blocking', count),
-	'blocked': (count: number) => t('task.relation.kinds.blocked', count),
-	'precedes': (count: number) => t('task.relation.kinds.precedes', count),
-	'follows': (count: number) => t('task.relation.kinds.follows', count),
-	'copiedfrom': (count: number) => t('task.relation.kinds.copiedfrom', count),
-	'copiedto': (count: number) => t('task.relation.kinds.copiedto', count),
-}))
+const selectedChoice = computed(() => relationChoices[newTaskRelation.kind])
+const dependencyStrength = computed({
+	get: () => selectedChoice.value.strength ?? 'hard',
+	set: (strength: 'hard' | 'soft') => {
+		const role = selectedChoice.value.role
+		const incoming = role === 'prerequisite' || role === 'predecessor'
+		const choice = Object.values(relationChoices).find(choice => choice.concern === 'dependency'
+			&& choice.strength === strength
+			&& (incoming ? ['prerequisite', 'predecessor'] : ['dependant', 'successor']).includes(choice.role))
+		if (choice) newTaskRelation.kind = choice.kind
+	},
+})
 
-const mappedRelatedTasks = computed(() => Object.entries(relatedTasks.value).map(
-	([kind, tasks]) => ({
-		title: mapRelationKindsTitleGetter.value[kind as IRelationKind]((tasks ?? []).length),
-		tasks: tasks ?? [],
-		kind: kind as IRelationKind,
-	}),
-))
+const relationSearch = ref<HTMLElement | null>(null)
+
+async function selectChoice(choice: RelationChoice) {
+	newTaskRelation.kind = choice.kind
+	showNewRelationForm.value = true
+	// The concern button closes Multiselect as an outside click; reopen its search after that event.
+	await nextTick()
+	relationSearch.value?.scrollIntoView?.({block: 'center', inline: 'nearest', behavior: 'instant'})
+	relationSearch.value?.querySelector('input')?.focus({preventScroll: true})
+}
+
+const sections = computed(() => {
+	// Headers are shallow lookup data only; grouped references own kind and direction.
+	const headers = new Map(Object.values(relatedTasks.value).flatMap(tasks => tasks ?? []).map(task => [task.id, task]))
+	const concerns: RelationConcern[] = ['hierarchy', 'dependency', 'duplication', 'lineage', 'association']
+	return concerns.map(concern => {
+		const references: TaskRelationReference[] = props.relations?.[concern] ?? Object.entries(relatedTasks.value)
+			.filter(([kind]) => relationDisplay(kind).concern === concern)
+			.flatMap(([kind, tasks]) => (tasks ?? []).map(task => ({
+				other_task_id: task.id!, relation_kind: kind, role: relationDisplay(kind).role,
+			})))
+		const groups = new Map<string, ITask[]>()
+		for (const reference of references) {
+			const header = headers.get(reference.other_task_id)
+			if (!header) continue
+			const tasks = groups.get(reference.relation_kind) ?? []
+			tasks.push(header)
+			groups.set(reference.relation_kind, tasks)
+		}
+		return {
+			concern,
+			// Strength is selected alongside the shared search; one control per relative side.
+			choices: Object.values(relationChoices).filter(choice => choice.concern === concern
+				&& choice.offered_in_picker && choice.strength !== 'soft'),
+			groups: [...groups].map(([kind, tasks]) => ({kind, tasks, title: isRelationKind(kind)
+				? t(`task.relation.kinds.${kind}`, tasks.length)
+				: `${t('task.relation.unclassified')} (${kind})`})),
+		}
+	})
+})
 const mappedFoundTasks = computed(() => query.value === ''
 	? suggestedTasks.value
 	: sortTasksForRelationSearch(foundTasks.value.filter(t => t.id !== props.taskId)))
@@ -315,6 +384,7 @@ const mappedFoundTasks = computed(() => query.value === ''
 const saved = ref(false)
 
 async function addTaskRelation() {
+	if (!props.editEnabled || !selectedChoice.value.offered_in_picker) return
 	if (newTaskRelation.task.id === 0 && query.value !== '') {
 		return createAndRelateTask(query.value)
 	}
@@ -330,7 +400,7 @@ async function addTaskRelation() {
 		relation_kind: newTaskRelation.kind,
 	})
 	newTaskRelation.task = createTaskDraft()
-	newTaskRelation.kind = authStore.settings.frontend_settings.default_task_relation_type as IRelationKind
+	newTaskRelation.kind = pickerChoiceForDefault(authStore.settings.frontend_settings.default_task_relation_type).kind
 	saved.value = true
 	showNewRelationForm.value = false
 	setTimeout(() => {
@@ -346,7 +416,7 @@ function setRelationToDelete(relation: Partial<ITaskRelation>) {
 
 async function removeTaskRelation() {
 	const relation = relationToDelete.value
-	if (!relation || !relation.relation_kind || !relation.other_task_id) {
+	if (!props.editEnabled || !relation || !relation.relation_kind || !isRelationKind(relation.relation_kind) || !relation.other_task_id) {
 		relationToDelete.value = undefined
 		return
 	}
@@ -364,12 +434,14 @@ async function removeTaskRelation() {
 }
 
 async function createAndRelateTask(title: string) {
+	if (!props.editEnabled) return
 	const newTask = await createNewTask({title, project_id: props.projectId})
 	newTaskRelation.task = newTask
 	await addTaskRelation()
 }
 
 async function toggleTaskDone(task: ITask) {
+	if (!props.editEnabled) return
 	await updateTask.mutateAsync({...task, id: task.id!})
 	
 	if (task.done) {
