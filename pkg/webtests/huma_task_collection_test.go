@@ -366,7 +366,8 @@ func TestHumaTaskRelations_QueryCost(t *testing.T) {
 					// Warm the session-auth cache before either whole-handler measurement
 					// so neither request pays unrelated cold authentication queries. Handler read
 					// sessions and their project-access memoization remain fresh.
-					warm := humaRequest(t, e, http.MethodGet, "/api/v2/projects/1/tasks?q=wp04&per_page=1", "", token, "")
+					const fixtureFilter = "id%20%3E%3D%209000"
+					warm := humaRequest(t, e, http.MethodGet, "/api/v2/projects/1/tasks?filter="+fixtureFilter+"&per_page=1", "", token, "")
 					require.Equal(t, http.StatusOK, warm.Code, warm.Body.String())
 					var sql bytes.Buffer
 					old := engine.Logger()
@@ -375,11 +376,11 @@ func TestHumaTaskRelations_QueryCost(t *testing.T) {
 					engine.SetLogger(logger)
 					t.Cleanup(func() { engine.SetLogger(old) })
 					for _, empty := range []bool{false, true} {
-						query := "wp04"
+						filter := fixtureFilter
 						if empty {
-							query = "wp04-no-such-task"
+							filter = "id%20%3C%200"
 						}
-						path := fmt.Sprintf("/api/v2/projects/1/tasks?q=%s&per_page=%d", query, pageSize)
+						path := fmt.Sprintf("/api/v2/projects/1/tasks?filter=%s&per_page=%d", filter, pageSize)
 						sql.Reset()
 						plain := humaRequest(t, e, http.MethodGet, path, "", token, "")
 						require.Equal(t, http.StatusOK, plain.Code, plain.Body.String())
