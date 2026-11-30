@@ -1,7 +1,7 @@
 <template>
 	<div
 		ref="card"
-		class="task loader-container draggable"
+		class="task loader-container"
 		:class="{
 			'is-loading': showLoading,
 			'draggable': !loadingInternal,

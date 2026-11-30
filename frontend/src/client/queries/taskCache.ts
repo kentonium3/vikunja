@@ -9,6 +9,7 @@ import {
 	type TaskResponse,
 } from './tasks'
 import {kanbanKeys, type BoardData} from './kanban'
+import {assertClientRequestContext, type ClientRequestContext} from '@/client/requestContext'
 import {totalPagesFor} from './pagination'
 import {getCachedProject} from './projects'
 
@@ -210,4 +211,12 @@ export async function invalidateTaskMembership(
 		client.invalidateQueries({queryKey: kanbanKeys.all, refetchType: 'none'}),
 		...(id === undefined ? [] : [client.invalidateQueries({queryKey: [...taskKeys.details, id], refetchType})]),
 	])
+}
+
+export async function refreshDependantDetails(client: QueryClient, ids: readonly number[], request: ClientRequestContext) {
+	assertClientRequestContext(request)
+	await Promise.all(ids.map(id => client.invalidateQueries({
+		queryKey: [...taskKeys.details, id], refetchType: 'active',
+	}, {throwOnError: true})))
+	assertClientRequestContext(request)
 }

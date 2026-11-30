@@ -1348,6 +1348,29 @@
       "doNow": "DO NOW"
     },
     "relation": {
+      "concerns": {
+        "hierarchy": "Hierarchy",
+        "dependency": "Dependencies",
+        "duplication": "Duplication",
+        "lineage": "Lineage",
+        "association": "Association"
+      },
+      "actions": {
+        "parent": "Add parent",
+        "child": "Add child",
+        "prerequisite": "Add prerequisite",
+        "dependant": "Add dependant",
+        "canonical": "Duplicate of",
+        "duplicate": "Has duplicate",
+        "related": "Related"
+      },
+      "strength": "Strength",
+      "hard": "Hard",
+      "soft": "Soft",
+      "unclassified": "Unclassified relation",
+      "state": "Relation state",
+      "blockedBy": "Blocked by {count} tasks | Blocked by {count} task | Blocked by {count} tasks",
+      "notBlocked": "Not blocked",
       "add": "Add a New Task Relation",
       "new": "New Task Relation",
       "searchPlaceholder": "Type search for a task to add as related…",
@@ -1364,10 +1387,10 @@
         "related": "Related Task | Related Tasks",
         "duplicateof": "Duplicate Of | Duplicates Of",
         "duplicates": "Duplicates | Duplicates",
-        "blocking": "Blocking | Blocking",
-        "blocked": "Blocked By | Blocked By",
-        "precedes": "Precedes | Precedes",
-        "follows": "Follows | Follows",
+        "blocking": "Hard dependant | Hard dependants",
+        "blocked": "Hard prerequisite | Hard prerequisites",
+        "precedes": "Soft successor | Soft successors",
+        "follows": "Soft predecessor | Soft predecessors",
         "copiedfrom": "Copied From | Copied From",
         "copiedto": "Copied To | Copied To"
       }

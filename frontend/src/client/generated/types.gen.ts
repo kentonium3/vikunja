@@ -1509,18 +1509,6 @@ export type PaginatedSession = {
     total_pages?: number;
 };
 
-export type PaginatedTask = {
-    /**
-     * A URL to the JSON Schema for this object.
-     */
-    readonly $schema?: string;
-    items?: Array<Task> | null;
-    page?: number;
-    per_page?: number;
-    total?: number;
-    total_pages?: number;
-};
-
 export type PaginatedTaskAttachment = {
     /**
      * A URL to the JSON Schema for this object.
@@ -1539,6 +1527,18 @@ export type PaginatedTaskComment = {
      */
     readonly $schema?: string;
     items?: Array<TaskComment> | null;
+    page?: number;
+    per_page?: number;
+    total?: number;
+    total_pages?: number;
+};
+
+export type PaginatedTaskReadModel = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    items?: Array<TaskReadModel> | null;
     page?: number;
     per_page?: number;
     total?: number;
@@ -2923,11 +2923,7 @@ export type TaskReadBodyBody = {
     readonly message?: string;
 };
 
-export type TaskReadOneBody = {
-    /**
-     * A URL to the JSON Schema for this object.
-     */
-    readonly $schema?: string;
+export type TaskReadModel = {
     /**
      * The users assigned to this task. Read-only here; use the task-assignee endpoints to change assignments.
      */
@@ -2936,6 +2932,10 @@ export type TaskReadOneBody = {
      * The task's attachments. Read-only here; use the attachment endpoints to add or remove them.
      */
     readonly attachments?: Array<TaskAttachment> | null;
+    /**
+     * The number of unfinished, live, readable direct hard prerequisites. Present only with the relation_state expansion.
+     */
+    readonly blocking_count?: number;
     /**
      * The bucket the task is in. Only populated when the task is accessed via a view with buckets. To move a task between buckets, the new bucket must be in the same view as the old one.
      */
@@ -2997,6 +2997,185 @@ export type TaskReadOneBody = {
      */
     readonly index?: number;
     /**
+     * Whether this task has unfinished hard prerequisites. Advisory; present only with the relation_state expansion.
+     */
+    readonly is_blocked?: boolean;
+    /**
+     * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
+     */
+    is_favorite?: boolean;
+    /**
+     * Whether the task is unread for the requesting user. Only present when requested via the is_unread expand option.
+     */
+    readonly is_unread?: boolean;
+    /**
+     * The labels on this task. Read-only here; use the label-task endpoints to add or remove labels.
+     */
+    readonly labels?: Array<Label> | null;
+    /**
+     * How far the task is from done, between 0 and 1.
+     */
+    percent_done?: number;
+    /**
+     * The task's position, saved per view. Only non-zero when the task is fetched through a view endpoint; use the task-position endpoint to change it.
+     */
+    readonly position?: number;
+    /**
+     * The task's stored position in each view of its project. Only present in create and duplicate responses.
+     */
+    readonly positions?: Array<TaskPosition> | null;
+    priority?: number;
+    /**
+     * The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project).
+     */
+    project_id?: number;
+    /**
+     * Reactions on this task. Only present when requested via the reactions expand option.
+     */
+    readonly reactions?: {
+        [key: string]: Array<User> | null;
+    };
+    /**
+     * Related tasks grouped by relation kind. Read-only here; use the task-relation endpoints to change relations.
+     */
+    readonly related_tasks?: {
+        [key: string]: Array<Task> | null;
+    };
+    /**
+     * Readable task references grouped by hierarchy, dependency, duplication, lineage and association.
+     */
+    readonly relations: {
+        /**
+         * Related and unclassified references.
+         */
+        readonly association: Array<TaskRelationReference>;
+        /**
+         * Hard prerequisites and dependants, and soft ordering references.
+         */
+        readonly dependency: Array<TaskRelationReference>;
+        /**
+         * Duplicate and canonical references.
+         */
+        readonly duplication: Array<TaskRelationReference>;
+        /**
+         * Parent and child references.
+         */
+        readonly hierarchy: Array<TaskRelationReference>;
+        /**
+         * Copy and source references.
+         */
+        readonly lineage: Array<TaskRelationReference>;
+    };
+    reminders?: Array<TaskReminder> | null;
+    /**
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     */
+    repeat?: TaskRepeat;
+    /**
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    start_date?: string;
+    /**
+     * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
+     */
+    readonly subscription?: Subscription;
+    /**
+     * The number of time entries on this task. Only present when requested via the time_entries_count expand option.
+     */
+    readonly time_entries_count?: number;
+    /**
+     * The task title. This is what you'll see in the project.
+     */
+    title?: string;
+    /**
+     * When this task was last updated. Set by the server; ignored on write.
+     */
+    readonly updated?: string;
+};
+
+export type TaskReadOneBody = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    /**
+     * The users assigned to this task. Read-only here; use the task-assignee endpoints to change assignments.
+     */
+    readonly assignees?: Array<User> | null;
+    /**
+     * The task's attachments. Read-only here; use the attachment endpoints to add or remove them.
+     */
+    readonly attachments?: Array<TaskAttachment> | null;
+    /**
+     * The number of unfinished, live, readable direct hard prerequisites. Present only with the relation_state expansion.
+     */
+    readonly blocking_count?: number;
+    /**
+     * The bucket the task is in. Only populated when the task is accessed via a view with buckets. To move a task between buckets, the new bucket must be in the same view as the old one.
+     */
+    bucket_id?: number;
+    /**
+     * The task's buckets across all views. Only present when requested via the buckets expand option.
+     */
+    readonly buckets?: Array<Bucket> | null;
+    /**
+     * The number of comments on this task. Only present when requested via the comment_count expand option.
+     */
+    readonly comment_count?: number;
+    /**
+     * The task's first 50 comments. Only present when requested via the comments expand option.
+     */
+    readonly comments?: Array<TaskComment> | null;
+    /**
+     * The id of the attachment used as this task's cover image, or 0 for none.
+     */
+    cover_image_attachment_id?: number;
+    /**
+     * When this task was created. Set by the server; ignored on write.
+     */
+    readonly created?: string;
+    /**
+     * The user who created this task. Set by the server.
+     */
+    readonly created_by?: User;
+    /**
+     * When this task was soft-deleted. Soft-deleted tasks are kept for 30 days before they are removed permanently.
+     */
+    readonly deleted_at?: string;
+    /**
+     * The user who moved this task to the trash. Only present on soft-deleted tasks, and absent there for tasks deleted before this was recorded.
+     */
+    readonly deleted_by?: User;
+    description?: string;
+    done?: boolean;
+    /**
+     * When the task was marked as done. Set by the server; ignored on write.
+     */
+    readonly done_at?: string;
+    due_date?: string;
+    end_date?: string;
+    /**
+     * The task color as a hex string without the leading '#'.
+     */
+    hex_color?: string;
+    /**
+     * The unique, numeric id of this task.
+     */
+    readonly id?: number;
+    /**
+     * The textual task identifier, derived from the project identifier and the task index (e.g. "PROJ-12").
+     */
+    readonly identifier?: string;
+    /**
+     * The per-project task index, assigned by the server.
+     */
+    readonly index?: number;
+    /**
+     * Whether this task has unfinished hard prerequisites. Advisory; present only with the relation_state expansion.
+     */
+    readonly is_blocked?: boolean;
+    /**
      * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
      */
     is_favorite?: boolean;
@@ -3040,6 +3219,31 @@ export type TaskReadOneBody = {
      */
     readonly related_tasks?: {
         [key: string]: Array<Task> | null;
+    };
+    /**
+     * Readable task references grouped by hierarchy, dependency, duplication, lineage and association.
+     */
+    readonly relations: {
+        /**
+         * Related and unclassified references.
+         */
+        readonly association: Array<TaskRelationReference>;
+        /**
+         * Hard prerequisites and dependants, and soft ordering references.
+         */
+        readonly dependency: Array<TaskRelationReference>;
+        /**
+         * Duplicate and canonical references.
+         */
+        readonly duplication: Array<TaskRelationReference>;
+        /**
+         * Parent and child references.
+         */
+        readonly hierarchy: Array<TaskRelationReference>;
+        /**
+         * Copy and source references.
+         */
+        readonly lineage: Array<TaskRelationReference>;
     };
     reminders?: Array<TaskReminder> | null;
     /**
@@ -3098,6 +3302,25 @@ export type TaskRelation = {
      * The id of the base task. Set from the URL path; ignored in the request body.
      */
     readonly task_id?: number;
+};
+
+export type TaskRelationReference = {
+    /**
+     * The id of the readable other task.
+     */
+    readonly other_task_id: number;
+    /**
+     * The original persisted relation kind.
+     */
+    readonly relation_kind: string;
+    /**
+     * The other task's role relative to the current task.
+     */
+    readonly role: 'child' | 'parent' | 'dependant' | 'prerequisite' | 'successor' | 'predecessor' | 'canonical' | 'duplicate' | 'source' | 'copy' | 'related' | 'unclassified';
+    /**
+     * Hard prerequisite or soft ordering strength, for dependencies only.
+     */
+    readonly strength?: 'hard' | 'soft';
 };
 
 export type TaskReminder = {
@@ -5265,14 +5488,6 @@ export type PaginatedSessionWritable = {
     total_pages?: number;
 };
 
-export type PaginatedTaskWritable = {
-    items?: Array<TaskWritable> | null;
-    page?: number;
-    per_page?: number;
-    total?: number;
-    total_pages?: number;
-};
-
 export type PaginatedTaskAttachmentWritable = {
     items?: Array<TaskAttachmentWritable> | null;
     page?: number;
@@ -5283,6 +5498,14 @@ export type PaginatedTaskAttachmentWritable = {
 
 export type PaginatedTaskCommentWritable = {
     items?: Array<TaskCommentWritable> | null;
+    page?: number;
+    per_page?: number;
+    total?: number;
+    total_pages?: number;
+};
+
+export type PaginatedTaskReadModelWritable = {
+    items?: Array<TaskReadModelWritable> | null;
     page?: number;
     per_page?: number;
     total?: number;
@@ -5863,6 +6086,52 @@ export type TaskPositionWritable = {
      * The id of the project view this position applies to. Positions are stored per view, so the same task has an independent position in each of its project's views. A view of an ancestor project (except kanban) is accepted too, for tasks listed there through include_subprojects.
      */
     project_view_id?: number;
+};
+
+export type TaskReadModelWritable = {
+    /**
+     * The bucket the task is in. Only populated when the task is accessed via a view with buckets. To move a task between buckets, the new bucket must be in the same view as the old one.
+     */
+    bucket_id?: number;
+    /**
+     * The id of the attachment used as this task's cover image, or 0 for none.
+     */
+    cover_image_attachment_id?: number;
+    description?: string;
+    done?: boolean;
+    due_date?: string;
+    end_date?: string;
+    /**
+     * The task color as a hex string without the leading '#'.
+     */
+    hex_color?: string;
+    /**
+     * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
+     */
+    is_favorite?: boolean;
+    /**
+     * How far the task is from done, between 0 and 1.
+     */
+    percent_done?: number;
+    priority?: number;
+    /**
+     * The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project).
+     */
+    project_id?: number;
+    reminders?: Array<TaskReminder> | null;
+    /**
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     */
+    repeat?: TaskRepeatWritable;
+    /**
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    start_date?: string;
+    /**
+     * The task title. This is what you'll see in the project.
+     */
+    title?: string;
 };
 
 export type TaskReadOneBodyWritable = {
@@ -9350,6 +9619,10 @@ export type ProjectTasksListData = {
     };
     query?: {
         /**
+         * Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state.
+         */
+        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread' | 'relation_state'> | null;
+        /**
          * 1-based page number.
          */
         page?: number;
@@ -9386,10 +9659,6 @@ export type ProjectTasksListData = {
          */
         order_by?: Array<string> | null;
         /**
-         * Embed extra, more expensive data per task. Repeatable.
-         */
-        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
-        /**
          * How rich-text fields are exchanged. See the API description.
          */
         format?: 'html' | 'markdown';
@@ -9410,7 +9679,7 @@ export type ProjectTasksListResponses = {
     /**
      * OK
      */
-    200: PaginatedTask;
+    200: PaginatedTaskReadModel;
 };
 
 export type ProjectTasksListResponse = ProjectTasksListResponses[keyof ProjectTasksListResponses];
@@ -9517,9 +9786,9 @@ export type TasksReadByIndexData = {
     };
     query?: {
         /**
-         * Embed extra data per task. Repeatable.
+         * Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state.
          */
-        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
+        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread' | 'relation_state'> | null;
         /**
          * How rich-text fields are exchanged. See the API description.
          */
@@ -10104,6 +10373,10 @@ export type ProjectViewBucketsTasksListData = {
     };
     query?: {
         /**
+         * Embed extra, more expensive data per task. Repeatable.
+         */
+        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
+        /**
          * 1-based page number.
          */
         page?: number;
@@ -10139,10 +10412,6 @@ export type ProjectViewBucketsTasksListData = {
          * Sort order per sort_by field, asc or desc. Repeatable; defaults to asc.
          */
         order_by?: Array<string> | null;
-        /**
-         * Embed extra, more expensive data per task. Repeatable.
-         */
-        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
         /**
          * How rich-text fields are exchanged. See the API description.
          */
@@ -10270,6 +10539,10 @@ export type ProjectViewTasksListData = {
     };
     query?: {
         /**
+         * Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state.
+         */
+        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread' | 'relation_state'> | null;
+        /**
          * 1-based page number.
          */
         page?: number;
@@ -10306,10 +10579,6 @@ export type ProjectViewTasksListData = {
          */
         order_by?: Array<string> | null;
         /**
-         * Embed extra, more expensive data per task. Repeatable.
-         */
-        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
-        /**
          * How rich-text fields are exchanged. See the API description.
          */
         format?: 'html' | 'markdown';
@@ -10330,7 +10599,7 @@ export type ProjectViewTasksListResponses = {
     /**
      * OK
      */
-    200: PaginatedTask;
+    200: PaginatedTaskReadModel;
 };
 
 export type ProjectViewTasksListResponse = ProjectViewTasksListResponses[keyof ProjectViewTasksListResponses];
@@ -10615,6 +10884,10 @@ export type TasksListData = {
     path?: never;
     query?: {
         /**
+         * Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state.
+         */
+        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread' | 'relation_state'> | null;
+        /**
          * 1-based page number.
          */
         page?: number;
@@ -10651,10 +10924,6 @@ export type TasksListData = {
          */
         order_by?: Array<string> | null;
         /**
-         * Embed extra, more expensive data per task. Repeatable.
-         */
-        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
-        /**
          * How rich-text fields are exchanged. See the API description.
          */
         format?: 'html' | 'markdown';
@@ -10675,7 +10944,7 @@ export type TasksListResponses = {
     /**
      * OK
      */
-    200: PaginatedTask;
+    200: PaginatedTaskReadModel;
 };
 
 export type TasksListResponse = TasksListResponses[keyof TasksListResponses];
@@ -10923,9 +11192,9 @@ export type TasksReadData = {
     };
     query?: {
         /**
-         * Embed extra data per task. Repeatable.
+         * Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state.
          */
-        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread'> | null;
+        expand?: Array<'subtasks' | 'buckets' | 'reactions' | 'comments' | 'comment_count' | 'time_entries_count' | 'is_unread' | 'relation_state'> | null;
         /**
          * How rich-text fields are exchanged. See the API description.
          */

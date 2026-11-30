@@ -1,4 +1,4 @@
-import type {Bucket, ProjectView, Task, TaskReminder, User} from '@/client/generated'
+import type {Bucket, ProjectView, Task, TaskReadOneBody, TaskReminder, User} from '@/client/generated'
 import type {TaskInput} from '@/client/queries/taskMutations'
 import {repeatFromSettings} from '@/helpers/rrule'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
@@ -51,7 +51,10 @@ export function getHexColor(color?: string): string | undefined {
 	return color.startsWith('#') ? color : `#${color}`
 }
 
-export function mergeTask(task: TaskInput, updated: Task): Task {
+type TaskProjection = Partial<Pick<TaskReadOneBody, 'relations' | 'blocking_count' | 'is_blocked'>>
+type ProjectedTask = Task & TaskProjection
+
+export function mergeTask(task: TaskInput & TaskProjection, updated: ProjectedTask): ProjectedTask {
 	return {
 		...task,
 		...updated,
@@ -66,6 +69,9 @@ export function mergeTask(task: TaskInput, updated: Task): Task {
 		related_tasks: updated.related_tasks ?? task.related_tasks,
 		reactions: updated.reactions ?? task.reactions,
 		created_by: updated.created_by ?? task.created_by,
+		...(updated.relations === undefined && task.relations !== undefined ? {relations: task.relations} : {}),
+		...(updated.blocking_count === undefined && task.blocking_count !== undefined ? {blocking_count: task.blocking_count} : {}),
+		...(updated.is_blocked === undefined && task.is_blocked !== undefined ? {is_blocked: task.is_blocked} : {}),
 	}
 }
 

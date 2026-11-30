@@ -100,6 +100,17 @@
 						/>
 					</div>
 
+					<!-- Keep relation state below the editor so it does not shift its floating menu reference. -->
+					<p
+						:class="{'is-invisible': taskQuery.task.value?.blocking_count === undefined || taskQuery.task.value?.is_blocked === undefined}"
+						role="status"
+						:aria-label="$t('task.relation.state')"
+					>
+						{{ taskQuery.task.value?.is_blocked
+							? $t('task.relation.blockedBy', {count: taskQuery.task.value.blocking_count}, taskQuery.task.value.blocking_count ?? 0)
+							: $t('task.relation.notBlocked') }}
+					</p>
+
 					<!-- Reactions -->
 					<Reactions
 						:model-value="task.reactions"
@@ -145,6 +156,7 @@
 							:ref="e => setFieldRef('relatedTasks', e)"
 							:edit-enabled="canWrite"
 							:initial-related-tasks="task.related_tasks"
+							:relations="taskQuery.task.value?.relations"
 							:project-id="task.project_id"
 							:show-no-relations-notice="true"
 							:task-id="taskId"
@@ -624,6 +636,7 @@ const baseStore = useBaseStore()
 const taskQuery = useTask(
 	() => props.taskId ?? 0,
 	() => [
+		'relation_state',
 		'reactions',
 		'is_unread',
 		'buckets',

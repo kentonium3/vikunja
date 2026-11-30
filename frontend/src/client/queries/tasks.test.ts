@@ -213,3 +213,29 @@ describe('task queries', () => {
 		}))
 	})
 })
+
+// These structural fixtures describe the additive read contract before SDK regeneration.
+// Writable Task inputs must not acquire the read-only projection fields.
+describe('projected task reads', () => {
+	it('distinguishes absent projections from loaded empty relations and zero/false state', () => {
+		const relations = {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []}
+		const absent = normalizeTask({id: 1})
+		const loaded = normalizeTask({...{id: 1, relations, blocking_count: 0, is_blocked: false}})
+		for (const field of ['relations', 'blocking_count', 'is_blocked']) expect(absent).not.toHaveProperty(field)
+		expect(loaded).toMatchObject({relations, blocking_count: 0, is_blocked: false})
+	})
+
+	it('preserves a loaded detail projection when a later read omits it, and accepts explicit empty state', async () => {
+		const client = new QueryClient()
+		const relations = {hierarchy: [], dependency: [{other_task_id: 2, role: 'prerequisite', strength: 'hard', relation_kind: 'blocked'}], association: [], duplication: [], lineage: []}
+		sdk.tasksRead.mockResolvedValueOnce({data: {id: 1, relations, blocking_count: 3, is_blocked: true}})
+		await client.fetchQuery(taskQuery(1))
+		sdk.tasksRead.mockResolvedValueOnce({data: {id: 1, title: 'new title'}})
+		expect(await client.fetchQuery({...taskQuery(1), staleTime: 0}))
+			.toMatchObject({title: 'new title', relations, blocking_count: 3, is_blocked: true})
+		sdk.tasksRead.mockResolvedValueOnce({data: {id: 1, relations: {...relations, dependency: []}, blocking_count: 0, is_blocked: false}})
+		expect(await client.fetchQuery({...taskQuery(1), staleTime: 0}))
+			.toMatchObject({relations: {dependency: []}, blocking_count: 0, is_blocked: false})
+		client.clear()
+	})
+})

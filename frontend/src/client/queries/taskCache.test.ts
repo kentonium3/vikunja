@@ -243,3 +243,23 @@ describe('task cache reconciliation', () => {
 		])
 	})
 })
+
+describe('projection-preserving write merges', () => {
+	it('preserves omitted projections in detail and every loaded Kanban page, then accepts explicit empty/zero/false', () => {
+		const client = new QueryClient()
+		const relations = {hierarchy: [], dependency: [{other_task_id: 7, role: 'prerequisite', strength: 'hard', relation_kind: 'blocked'}], association: [], duplication: [], lineage: []}
+		const task = normalizeTask({...{id: 1, project_id: 1, relations, blocking_count: 2, is_blocked: true}})
+		const key = kanbanKeys.board(1, 2)
+		client.setQueryData(taskKeys.detail(1), task)
+		client.setQueryData(key, {buckets: [normalizeBucket({id: 3, count: 30, tasks: [task, {id: 30, title: 'loaded second page'}]})], pages: {3: 2}})
+		replaceTaskEverywhere(client, {id: 1, title: 'write omits computed fields'})
+		expect(client.getQueryData(taskKeys.detail(1))).toMatchObject({relations, blocking_count: 2, is_blocked: true})
+		expect(client.getQueryData<BoardData>(key)?.buckets[0].tasks[0]).toMatchObject({relations, blocking_count: 2, is_blocked: true})
+		expect(client.getQueryData<BoardData>(key)?.buckets[0].tasks[1].id).toBe(30)
+		expect(client.getQueryData<BoardData>(key)?.pages).toEqual({3: 2})
+		replaceTaskEverywhere(client, {...{id: 1, relations: {...relations, dependency: []}, blocking_count: 0, is_blocked: false}})
+		expect(client.getQueryData(taskKeys.detail(1))).toMatchObject({relations: {dependency: []}, blocking_count: 0, is_blocked: false})
+		expect(client.getQueryData<BoardData>(key)?.buckets[0].tasks[0]).toMatchObject({relations: {dependency: []}, blocking_count: 0, is_blocked: false})
+		client.clear()
+	})
+})
