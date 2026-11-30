@@ -286,7 +286,7 @@ func TestHumaTaskRelations_FlatLists(t *testing.T) {
 			e, token := wp04Fixture(t)
 			wp04Relation(t, e, token, "blocked")
 			wp04Relation(t, e, token, "follows")
-			url := path + "?q=wp04&sort_by=id&order_by=asc&per_page=1&page=1"
+			url := path + "?filter=id%20%3E%3D%209000%20%26%26%20id%20%3C%3D%209001&sort_by=id&order_by=asc&per_page=1&page=1"
 			_, body := readTaskJSON(t, e, token, url)
 			assert.Equal(t, float64(2), body["total"])       //nolint:testifylint // JSON integer values must match exactly.
 			assert.Equal(t, float64(1), body["page"])        //nolint:testifylint // JSON integer values must match exactly.

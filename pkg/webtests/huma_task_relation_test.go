@@ -237,7 +237,7 @@ func TestHumaTaskRelations_Collisions(t *testing.T) {
 				require.NoError(t, s.Commit())
 				require.NoError(t, s.Close())
 			}
-			for _, path := range []string{"/api/v2/tasks/9000?", "/api/v2/projects/1/tasks?q=wp04+dependant&"} {
+			for _, path := range []string{"/api/v2/tasks/9000?", "/api/v2/projects/1/tasks?filter=id%20%3D%209000&"} {
 				rec, task := readTaskJSON(t, e, token, path+"expand=relation_state")
 				if items, ok := task["items"].([]any); ok {
 					require.Len(t, items, 1)
@@ -435,7 +435,7 @@ func TestHumaTaskRelations_Visibility(t *testing.T) {
 		refused := humaRequest(t, e, http.MethodGet, fmt.Sprintf("/api/v2/tasks/%d", id), "", token, "")
 		assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, refused.Code)
 	}
-	for _, path := range []string{"/api/v2/tasks/9000?expand=relation_state", "/api/v2/projects/1/tasks?q=wp04+dependant&expand=relation_state"} {
+	for _, path := range []string{"/api/v2/tasks/9000?expand=relation_state", "/api/v2/projects/1/tasks?filter=id%20%3D%209000&expand=relation_state"} {
 		_, task := readTaskJSON(t, e, token, path)
 		if items, ok := task["items"].([]any); ok {
 			require.Len(t, items, 1)
