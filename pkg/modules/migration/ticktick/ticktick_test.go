@@ -29,7 +29,11 @@ import (
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/events"
+	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/modules/migration"
+	"code.vikunja.io/api/pkg/user"
 
 	"code.vikunja.io/api/pkg/models"
 	"github.com/gocarina/gocsv"
@@ -127,6 +131,7 @@ func TestConvertTicktickTasksToVikunja(t *testing.T) {
 	assert.Equal(t, vikunjaTasks[1].Tasks[0].Reminders[0].RelativeTo, models.ReminderRelation("due_date"))
 	assert.Equal(t, vikunjaTasks[1].Tasks[0].Reminders[0].RelativePeriod, int64(-24*3600))
 	assert.Equal(t, vikunjaTasks[1].Tasks[0].Position, tickTickTasks[0].Order)
+	assert.Equal(t, vikunjaTasks[1].Tasks[0].Repeats, "FREQ=WEEKLY;INTERVAL=1;UNTIL=20190117T210000Z")
 	assert.False(t, vikunjaTasks[1].Tasks[0].Done)
 
 	assert.Equal(t, vikunjaTasks[1].Tasks[1].Title, tickTickTasks[1].Title)
@@ -952,6 +957,38 @@ func TestMultipleTasksWithMalformedIDsAreNotDropped(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"First malformed", "Second malformed", "Third malformed"}, titles)
 }
+func TestNormalizeTickTickRepeat(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"empty string", "", ""},
+		{"whitespace only", "   ", ""},
+		{"simple RRULE", "FREQ=DAILY;INTERVAL=1", "FREQ=DAILY;INTERVAL=1"},
+		{"RRULE with RRULE prefix", "RRULE:FREQ=WEEKLY;BYDAY=MO", "FREQ=WEEKLY;BYDAY=MO"},
+		{"RRULE with lowercase prefix", "rrule:FREQ=MONTHLY;INTERVAL=2", "FREQ=MONTHLY;INTERVAL=2"},
+		{"RRULE with mixed-case prefix", "Rrule:FREQ=MONTHLY;INTERVAL=2", "FREQ=MONTHLY;INTERVAL=2"},
+		{"DTSTART line before RRULE", "DTSTART:20190101T090000Z\nRRULE:FREQ=DAILY;INTERVAL=1", "FREQ=DAILY;INTERVAL=1"},
+		// The DTSTART line is skipped, so a TZID start with a floating UNTIL still imports (the
+		// UNTIL read as UTC, #17), although rrule-go v1.9.0 refuses that pair in one text
+		// (an inline DTSTART= in the RRULE line is not skipped; see TestRRuleLibraryCompat_DTSTARTRules).
+		{"TZID DTSTART with floating UNTIL", "DTSTART;TZID=America/New_York:20190101T090000\nRRULE:FREQ=DAILY;UNTIL=20190110T090000", "FREQ=DAILY;UNTIL=20190110T090000Z"},
+		{"multiline takes first", "FREQ=DAILY;INTERVAL=1\nFREQ=WEEKLY;INTERVAL=2", "FREQ=DAILY;INTERVAL=1"},
+		{"multiline with empty first line", "\nFREQ=DAILY;INTERVAL=1", "FREQ=DAILY;INTERVAL=1"},
+		{"RRULE with UNTIL", "FREQ=WEEKLY;INTERVAL=1;UNTIL=20190117T210000Z", "FREQ=WEEKLY;INTERVAL=1;UNTIL=20190117T210000Z"},
+		{"leading/trailing whitespace", "  FREQ=DAILY;INTERVAL=1  ", "FREQ=DAILY;INTERVAL=1"},
+		{"multiline with RRULE prefix", "RRULE:FREQ=DAILY\nRRULE:FREQ=WEEKLY", "FREQ=DAILY"},
+		{"invalid RRULE", "not a rule", ""},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := normalizeTickTickRepeat(tc.input)
+			assert.Equal(t, tc.expected, result)
+		})
+	}
+}
 
 // TestTickTickRowLimit covers TickTick's bounded CSV decoder (GHSA-pqf9-h8g4-8gmh).
 func TestTickTickRowLimit(t *testing.T) {
@@ -1006,4 +1043,42 @@ func TestTickTickRowLimit(t *testing.T) {
 		require.Len(t, tasks, 1)
 		assert.Equal(t, "this task repeats", tasks[0].Title)
 	})
+}
+
+func TestTicktickWriterCompatibility(t *testing.T) {
+	config.InitDefaultConfig()
+	files.InitTests()
+	user.InitTests()
+	models.SetupTests()
+	events.Fake()
+	db.LoadAndAssertFixtures(t)
+	u := &user.User{ID: 1}
+
+	structure := convertTickTickToVikunja([]*tickTickTask{
+		{TaskID: 20, ParentID: 10, ProjectName: "Writer hierarchy", Title: "Child"},
+		{TaskID: 10, ProjectName: "Writer hierarchy", Title: "Parent"},
+	})
+	require.Len(t, structure, 2)
+	require.Len(t, structure[1].Tasks, 2)
+	parent, child := &structure[1].Tasks[0].Task, &structure[1].Tasks[1].Task
+	// Preservation control: actual TickTick conversion writes child -> parent parenttask.
+	require.Equal(t, models.RelatedTaskMap{models.RelationKindParenttask: {{ID: parent.ID}}}, child.RelatedTasks)
+
+	require.NoError(t, migration.InsertFromStructure(structure, u))
+	s := db.NewSession()
+	defer s.Close()
+	for _, edge := range []struct {
+		from, to *models.Task
+		kind     models.RelationKind
+		role     models.RelationRole
+	}{
+		{parent, child, models.RelationKindSubtask, "child"},
+		{child, parent, models.RelationKindParenttask, "parent"},
+	} {
+		// Preservation control: both original stored directions survive the actual import.
+		db.AssertExists(t, "task_relations", map[string]interface{}{"task_id": edge.from.ID, "other_task_id": edge.to.ID, "relation_kind": edge.kind}, false)
+		read := &models.Task{ID: edge.from.ID}
+		require.NoError(t, read.ReadOne(s, u))
+		assert.Equal(t, []models.TaskRelationReference{{OtherTaskID: edge.to.ID, Kind: edge.kind, Role: edge.role}}, models.GroupTaskRelations(read.RelatedTasks).Hierarchy)
+	}
 }

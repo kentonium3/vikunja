@@ -17,6 +17,7 @@
 package caldav
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -883,6 +884,53 @@ END:VCALENDAR`,
 			},
 			wantProps: ParsedVTODOProperties{Title: true},
 		},
+		{
+			name: "with RRULE",
+			args: args{content: `BEGIN:VCALENDAR
+VERSION:2.0
+X-PUBLISHED-TTL:PT4H
+X-WR-CALNAME:test
+PRODID:-//RandomProdID which is not random//EN
+BEGIN:VTODO
+UID:randomuid
+DTSTAMP:20181201T011204
+SUMMARY:Recurring Task
+RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR
+END:VTODO
+END:VCALENDAR`,
+			},
+			wantVTask: &models.Task{
+				Title:   "Recurring Task",
+				UID:     "randomuid",
+				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
+				Repeats: "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR",
+			},
+			wantProps: ParsedVTODOProperties{Title: true, Repeats: true},
+		},
+		{
+			// A parseable but policy-rejected rule must drop only the recurrence,
+			// not fail the whole task sync.
+			name: "with policy-rejected RRULE",
+			args: args{content: `BEGIN:VCALENDAR
+VERSION:2.0
+X-PUBLISHED-TTL:PT4H
+X-WR-CALNAME:test
+PRODID:-//RandomProdID which is not random//EN
+BEGIN:VTODO
+UID:randomuid
+DTSTAMP:20181201T011204
+SUMMARY:Recurring Task
+RRULE:FREQ=HOURLY;BYHOUR=9
+END:VTODO
+END:VCALENDAR`,
+			},
+			wantVTask: &models.Task{
+				Title:   "Recurring Task",
+				UID:     "randomuid",
+				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
+			},
+			wantProps: ParsedVTODOProperties{Title: true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -896,6 +944,79 @@ END:VCALENDAR`,
 			}
 			if diff, equal := messagediff.PrettyDiff(gotProps, tt.wantProps); !equal {
 				t.Errorf("ParseTaskFromVTODO()\n gotProps = %v\n want %v\n diff = %s", gotProps, tt.wantProps, diff)
+			}
+		})
+	}
+}
+
+func TestParseTaskFromVTODO_RelType(t *testing.T) {
+	const calendar = `BEGIN:VCALENDAR
+VERSION:2.0
+X-PUBLISHED-TTL:PT4H
+X-WR-CALNAME:test
+PRODID:-//RandomProdID which is not random//EN
+BEGIN:VTODO
+UID:randomuid
+DTSTAMP:20181201T011204
+SUMMARY:SubTask #1
+DESCRIPTION:Lorem Ipsum
+LAST-MODIFIED:00010101T000000
+%s
+END:VTODO
+END:VCALENDAR`
+	parent := map[models.RelationKind][]*models.Task{models.RelationKindParenttask: {{UID: "uid-p"}}}
+	child := map[models.RelationKind][]*models.Task{models.RelationKindSubtask: {{UID: "uid-c"}}}
+	tests := []struct {
+		name, relatedLines string
+		want               map[models.RelationKind][]*models.Task
+	}{
+		{"SIBLING", "RELATED-TO;RELTYPE=SIBLING:uid-b", nil},
+		{"DEPENDS-ON", "RELATED-TO;RELTYPE=DEPENDS-ON:uid-b", nil},
+		{"FINISHTOSTART", "RELATED-TO;RELTYPE=FINISHTOSTART:uid-b", nil},
+		{"NEXT", "RELATED-TO;RELTYPE=NEXT:uid-b", nil},
+		{"X-CUSTOM", "RELATED-TO;RELTYPE=X-CUSTOM:uid-b", nil},
+		{"empty", "RELATED-TO;RELTYPE=:uid-b", nil},
+		{"quoted empty", `RELATED-TO;RELTYPE="":uid-b`, nil},
+		{"untrimmed", "RELATED-TO;RELTYPE= CHILD:uid-b", nil},
+		{"reltype=SIBLING", "RELATED-TO;reltype=SIBLING:uid-b", nil},
+		{"multiple values", "RELATED-TO;RELTYPE=PARENT,CHILD:uid-b", nil},
+		{"differently cased duplicate keys", "RELATED-TO;RELTYPE=PARENT;reltype=CHILD:uid-b", nil},
+		{"RELTYPE=child", "RELATED-TO;RELTYPE=child:uid-c", child},
+		{"reltype=CHILD", "RELATED-TO;reltype=CHILD:uid-c", child},
+		{"Parent", "RELATED-TO;RELTYPE=Parent:uid-p", parent},
+		{"absent", "RELATED-TO:uid-p", parent},
+		{"mixed SIBLING and PARENT", "RELATED-TO;RELTYPE=SIBLING:uid-b\nRELATED-TO;RELTYPE=PARENT:uid-p", parent},
+		{"PARENT", "RELATED-TO;RELTYPE=PARENT:uid-p", parent},
+		{"CHILD", "RELATED-TO;RELTYPE=CHILD:uid-c", child},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, gotProps, err := ParseTaskFromVTODO(fmt.Sprintf(calendar, tt.relatedLines))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff, equal := messagediff.PrettyDiff(got.RelatedTasks, models.RelatedTaskMap(tt.want)); !equal {
+				t.Errorf("RelatedTasks mismatch: %s", diff)
+			}
+			// Supported relations must produce the same task regardless of ignored lines.
+			for kind, tasks := range tt.want {
+				for _, task := range tasks {
+					relType := "PARENT"
+					if kind == models.RelationKindSubtask {
+						relType = "CHILD"
+					}
+					relatedLine := fmt.Sprintf("RELATED-TO;RELTYPE=%s:%s", relType, task.UID)
+					wantTask, wantProps, err := ParseTaskFromVTODO(fmt.Sprintf(calendar, relatedLine))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if diff, equal := messagediff.PrettyDiff(got, wantTask); !equal {
+						t.Errorf("Task differs from supported-relation-only VTODO: %s", diff)
+					}
+					if diff, equal := messagediff.PrettyDiff(gotProps, wantProps); !equal {
+						t.Errorf("Properties differ from supported-relation-only VTODO: %s", diff)
+					}
+				}
 			}
 		})
 	}
@@ -933,7 +1054,7 @@ func TestGetCaldavTodosForTasks(t *testing.T) {
 							Updated:     time.Unix(1543626725, 0).In(config.GetTimeZone()),
 							Done:        true,
 							DoneAt:      time.Unix(1543626726, 0).In(config.GetTimeZone()),
-							RepeatAfter: 86400,
+							Repeats:     "FREQ=DAILY;INTERVAL=1",
 							Labels: []*models.Label{
 								{
 									ID:    1,
@@ -1002,14 +1123,14 @@ END:VCALENDAR`,
 				tasks: []*models.TaskWithComments{
 					{
 						Task: models.Task{
-							Title:       "Task 1",
-							UID:         "randomuid",
-							Done:        false,
-							DoneAt:      time.Unix(1543626726, 0).In(config.GetTimeZone()),
-							Created:     time.Unix(1543626721, 0).In(config.GetTimeZone()),
-							Updated:     time.Unix(1543626725, 0).In(config.GetTimeZone()),
-							DueDate:     time.Unix(1543626722, 0).In(config.GetTimeZone()),
-							RepeatAfter: 86400,
+							Title:   "Task 1",
+							UID:     "randomuid",
+							Done:    false,
+							DoneAt:  time.Unix(1543626726, 0).In(config.GetTimeZone()),
+							Created: time.Unix(1543626721, 0).In(config.GetTimeZone()),
+							Updated: time.Unix(1543626725, 0).In(config.GetTimeZone()),
+							DueDate: time.Unix(1543626722, 0).In(config.GetTimeZone()),
+							Repeats: "FREQ=DAILY;INTERVAL=1",
 						},
 					},
 				},

@@ -344,7 +344,7 @@ import {PRIORITIES} from '@/constants/priorities'
 import {DATE_DISPLAY} from '@/constants/dateDisplay'
 import {TIME_FORMAT} from '@/constants/timeFormat'
 import {PRO_FEATURE} from '@/constants/proFeatures'
-import {RELATION_KINDS} from '@/types/IRelationKind'
+import {relationChoices, isRelationKind} from '@/helpers/relationChoices'
 import {isDesktopApp} from '@/helpers/desktopAuth'
 import ShortcutRecorder from '@/components/misc/ShortcutRecorder.vue'
 import Reminders from '@/components/tasks/partials/Reminders.vue'
@@ -426,12 +426,18 @@ const quickAddMagicModeOptions = computed(() =>
 	})),
 )
 
-const defaultTaskRelationTypeOptions = computed(() =>
-	RELATION_KINDS.map(kind => ({
-		value: kind,
-		label: t(`task.relation.kinds.${kind}`, 1),
-	})),
-)
+const defaultTaskRelationTypeOptions = computed(() => {
+	const saved = settings.value.frontend_settings.default_task_relation_type
+	const choices = Object.values(relationChoices).filter(choice => choice.offered_in_picker)
+	const options = choices.map(({kind}) => ({value: kind as string, label: t(`task.relation.kinds.${kind}`, 1)}))
+	// Keep a historic preference visible without offering it as a new creation choice.
+	if (!choices.some(choice => choice.kind === saved)) {
+		options.push({value: saved, label: isRelationKind(saved)
+			? t(`task.relation.kinds.${saved}`, 1)
+			: `${t('task.relation.unclassified')} (${saved})`})
+	}
+	return options
+})
 
 const languageOptions = computed(() =>
 	Object.entries(SUPPORTED_LOCALES)

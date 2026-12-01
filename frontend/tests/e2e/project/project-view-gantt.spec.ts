@@ -231,3 +231,42 @@ test.describe('Project View Gantt', () => {
 		await expect(page).toHaveURL(/dateTo=2022-11-05/)
 	})
 })
+
+test('reads hard and soft links between the same dated tasks without rescheduling them', async ({authenticatedPage: page, apiContext, userToken}) => {
+	await ProjectFactory.create(1, {id: 1})
+	await ProjectViewFactory.create(1, {id: 2, project_id: 1, view_kind: 1})
+	const dates = {start_date: '2026-03-05T00:00:00Z', end_date: '2026-03-10T00:00:00Z'}
+	await TaskFactory.create(1, {id: 19, title: 'Prerequisite', ...dates})
+	await TaskFactory.create(1, {id: 73, title: 'Dependant', ...dates}, false)
+	await TaskFactory.create(1, {id: 91, title: 'Unrelated control', ...dates}, false)
+	const headers = {Authorization: `Bearer ${userToken}`}
+	for (const relation_kind of ['blocking', 'precedes']) {
+		const write = await apiContext.post('/api/v2/tasks/19/relations', {headers, data: {other_task_id: 73, relation_kind}})
+		expect(write.ok(), await write.text()).toBe(true)
+	}
+	await page.goto('/projects/1/2?dateFrom=2026-03-01&dateTo=2026-03-31')
+	await page.reload()
+	await expect(page.locator('.gantt-rows')).toContainText('Unrelated control')
+	await expect(page.locator('.gantt-rows')).toContainText('Prerequisite')
+	await expect(page.locator('.gantt-rows')).toContainText('Dependant')
+	await expect(page.locator('.gantt-arrow[stroke-dasharray="none"]')).toHaveCount(1)
+	await expect(page.locator('.gantt-arrow[stroke-dasharray="6,4"]')).toHaveCount(1)
+	for (const id of [19, 73, 91]) {
+		const read = await apiContext.get(`/api/v2/tasks/${id}`, {headers})
+		expect(read.ok()).toBe(true)
+		const task = await read.json()
+		expect(new Date(task.start_date).toISOString()).toBe(new Date(dates.start_date).toISOString())
+		expect(new Date(task.end_date).toISOString()).toBe(new Date(dates.end_date).toISOString())
+		expect(task.done).toBe(false)
+		if (id === 19) {
+			// Named grouped-read positive control: do not collapse same-pair kinds.
+			expect(task.relations.dependency).toEqual([
+				expect.objectContaining({other_task_id: 73, relation_kind: 'blocking', role: 'dependant', strength: 'hard'}),
+				expect.objectContaining({other_task_id: 73, relation_kind: 'precedes', role: 'successor', strength: 'soft'}),
+			])
+			expect(task.related_tasks.blocking.map(t => t.id)).toEqual([73])
+			expect(task.related_tasks.precedes.map(t => t.id)).toEqual([73])
+		}
+		if (id === 91) expect(Object.values(task.relations).flat()).toEqual([])
+	}
+})

@@ -1,4 +1,10 @@
-import {describe, it, expect} from 'vitest'
+import {describe, it, expect, vi} from 'vitest'
+import {shallowMount, flushPromises} from '@vue/test-utils'
+import {createPinia} from 'pinia'
+import {createI18n} from 'vue-i18n'
+import {QueryClient, VueQueryPlugin} from '@tanstack/vue-query'
+import {relationChoices} from '@/helpers/relationChoices'
+import en from '@/i18n/lang/en.json'
 import {shouldShowTaskInListView} from './useTaskListFiltering'
 import {normalizeTask} from '@/client/queries/tasks'
 
@@ -153,4 +159,56 @@ describe('shouldShowTaskInListView', () => {
 		expect(shouldShowTaskInListView(subtask, allTasks)).toBe(false)
 	})
 
+})
+
+it('uses result membership rather than project identity, with a typed parent control', () => {
+	const parent = normalizeTask({id: 19, project_id: 200})
+	const child = normalizeTask({id: 73, project_id: 100, related_tasks: {parenttask: [{id: 999}, parent]}})
+	expect(shouldShowTaskInListView(child, [child])).toBe(true)
+	expect(shouldShowTaskInListView(child, [child, parent])).toBe(false)
+	expect(shouldShowTaskInListView(parent, [child, parent])).toBe(true)
+	expect(relationChoices.parenttask).toMatchObject({concern: 'hierarchy', role: 'parent', offered_in_picker: true})
+})
+
+const sdk = vi.hoisted(() => ({tasksBulkCreate: vi.fn(), tasksRelationsCreate: vi.fn()}))
+vi.mock('@/client/generated', () => sdk)
+vi.mock('@/message', () => ({error: vi.fn(), success: vi.fn()}))
+vi.mock('vue-router', async importOriginal => ({
+	...(await importOriginal<typeof import('vue-router')>()),
+	useRouter: () => ({currentRoute: {value: {params: {projectId: '23'}}}}),
+}))
+import AddTask from '@/components/tasks/AddTask.vue'
+
+// E2E proves persistence; only a unit probe can distinguish the typed authority
+// from a handwritten constant with the same wire string. Return a distinct valid kind.
+it('multiline quick-add uses the typed parent choice and preserves child URL/parent target', async () => {
+	const descriptor = Object.getOwnPropertyDescriptor(relationChoices.parenttask, 'kind')!
+	const chosenKind = 'related' as const
+	const readKind = vi.fn(() => chosenKind)
+	Object.defineProperty(relationChoices.parenttask, 'kind', {configurable: true, enumerable: true, get: readKind})
+	const client = new QueryClient({defaultOptions: {queries: {retry: false}, mutations: {retry: false}}})
+	sdk.tasksBulkCreate.mockResolvedValue({data: {tasks: [
+		{id: 19, title: 'Parent', project_id: 23}, {id: 73, title: 'Child', project_id: 23},
+	]}})
+	sdk.tasksRelationsCreate.mockResolvedValue({data: {task_id: 73, other_task_id: 19, relation_kind: chosenKind}})
+	const wrapper = shallowMount(AddTask, {global: {
+		plugins: [createPinia(), createI18n({legacy: false, locale: 'en', messages: {en}}), [VueQueryPlugin, {queryClient: client}]],
+		stubs: {Icon: true, QuickAddMagic: true, XButton: true}, directives: {focus: {}},
+	}})
+	try {
+		await wrapper.get('textarea').setValue('Parent\n  Child')
+		await wrapper.get('textarea').trigger('keydown', {key: 'Enter'})
+		await flushPromises()
+		// Preserved-direction positive control: exercise the real mutation/SDK boundary.
+		expect(sdk.tasksBulkCreate).toHaveBeenCalledWith(expect.objectContaining({body: expect.objectContaining({tasks: [
+			expect.objectContaining({title: 'Parent', project_id: 23}), expect.objectContaining({title: 'Child', project_id: 23}),
+		]})}))
+		expect(sdk.tasksRelationsCreate).toHaveBeenCalledWith({path: {task: 73}, body: {other_task_id: 19, relation_kind: chosenKind}})
+		expect(wrapper.emitted('tasksAdded')?.[0]?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({id: 19}), expect.objectContaining({id: 73})]))
+		expect(readKind).toHaveBeenCalled()
+	} finally {
+		wrapper.unmount()
+		client.clear()
+		Object.defineProperty(relationChoices.parenttask, 'kind', descriptor)
+	}
 })
