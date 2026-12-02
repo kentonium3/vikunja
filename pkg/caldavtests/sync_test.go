@@ -17,13 +17,181 @@
 package caldavtests
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/events"
+	"code.vikunja.io/api/pkg/models"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWP06SavedFilterConcealment(t *testing.T) {
+	e := setupTestEnv(t)
+	for _, entry := range []string{"task", "collection", "delete"} {
+		for _, condition := range []string{"*", `"stale"`, `*, "bad"`} {
+			t.Run(entry+condition, func(t *testing.T) {
+				method, body := http.MethodPut, NewVTodo("concealed-filter", "must not persist").Build()
+				if entry == "delete" {
+					method, body = http.MethodDelete, ""
+				}
+				headers := map[string]string{"If-Match": condition}
+				responses := make([]*httptest.ResponseRecorder, 0, 2)
+				for _, project := range []int{-2, -999999} {
+					path := fmt.Sprintf("/dav/projects/%d/concealed-filter.ics", project)
+					if entry == "collection" {
+						path = fmt.Sprintf("/dav/projects/%d/", project)
+					}
+					responses = append(responses, caldavRequest(t, e, method, path, body, headers))
+				}
+				require.Equal(t, http.StatusNotFound, responses[0].Code)
+				assert.Equal(t, responses[0].Code, responses[1].Code)
+				assert.Equal(t, responses[0].Header().Get("Content-Type"), responses[1].Header().Get("Content-Type"))
+				assert.Equal(t, responses[0].Body.String(), responses[1].Body.String())
+			})
+		}
+	}
+	db.AssertMissing(t, "tasks", map[string]interface{}{"uid": "concealed-filter"})
+}
+
+func TestWP06SuccessiveConditionalEdits(t *testing.T) {
+	for _, entry := range []string{"task", "collection"} {
+		t.Run(entry, func(t *testing.T) {
+			e := setupTestEnv(t)
+			path := "/dav/projects/36/uid-caldav-test.ics"
+			putPath := path
+			if entry == "collection" {
+				putPath = "/dav/projects/36/"
+			}
+			before := caldavGET(t, e, path)
+			require.Equal(t, http.StatusOK, before.Code)
+			for _, title := range []string{"first conditional edit", "second conditional edit"} {
+				put := caldavRequest(t, e, http.MethodPut, putPath, NewVTodo("uid-caldav-test", title).Categories("one", "two").Build(), map[string]string{"If-Match": before.Header().Get("ETag")})
+				require.Equal(t, http.StatusCreated, put.Code, put.Body.String())
+				assert.Empty(t, put.Header().Get("ETag"))
+				after := caldavGET(t, e, path)
+				require.Equal(t, http.StatusOK, after.Code)
+				require.Contains(t, after.Body.String(), "SUMMARY:"+title)
+				require.Contains(t, after.Body.String(), "CATEGORIES:")
+				require.NotEqual(t, before.Header().Get("ETag"), after.Header().Get("ETag"))
+				require.Equal(t, strongResourceTag(after.Body.String()), after.Header().Get("ETag"))
+				before = after
+			}
+		})
+	}
+}
+
+func TestWP06OverlappingDeletes(t *testing.T) {
+	for _, pair := range []string{"PUT/DELETE", "DELETE/PUT", "DELETE/DELETE"} {
+		t.Run(pair, func(t *testing.T) {
+			e := setupTestEnv(t)
+			path := "/dav/projects/36/uid-caldav-test.ics"
+			before := caldavGET(t, e, path)
+			require.Equal(t, http.StatusOK, before.Code)
+			events.ClearDispatchedEvents()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			barrier := &retainedHTTPBarrier{reached: make(chan struct{}), release: make(chan struct{})}
+			var once sync.Once
+			release := func() { once.Do(func() { close(barrier.release) }) }
+			var requests []<-chan struct{}
+			defer func() {
+				release()
+				cancel()
+				for _, done := range requests {
+					select {
+					case <-done:
+					case <-time.After(2 * time.Second):
+						t.Error("HTTP contender did not stop")
+					}
+				}
+			}()
+			s := db.NewSession()
+			s.Engine().AddHook(retainedHTTPHook{})
+			require.NoError(t, s.Close())
+			start := func(method string, paused bool) <-chan *httptest.ResponseRecorder {
+				body := ""
+				if method == http.MethodPut {
+					title := "committed delete contender winner"
+					if paused {
+						title = "rejected delete contender loser"
+					}
+					body = NewVTodo("uid-caldav-test", title).Categories(title).Build()
+				}
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				requestContext := ctx
+				if paused {
+					requestContext = context.WithValue(ctx, retainedHTTPKey{}, barrier)
+				}
+				req = req.WithContext(requestContext)
+				req.SetBasicAuth(testuser15.Username, fixturePassword)
+				req.Header.Set("If-Match", before.Header().Get("ETag"))
+				result := make(chan *httptest.ResponseRecorder, 1)
+				done := make(chan struct{})
+				requests = append(requests, done)
+				go func() {
+					defer close(done)
+					rec := httptest.NewRecorder()
+					e.ServeHTTP(rec, req)
+					result <- rec
+				}()
+				return result
+			}
+			methods := strings.Split(pair, "/")
+			loser := start(methods[1], true)
+			select {
+			case <-barrier.reached:
+			case rec := <-loser:
+				t.Fatalf("contender escaped barrier: %d %s", rec.Code, rec.Body.String())
+			case <-ctx.Done():
+				t.Fatal("contender did not reach barrier")
+			}
+			winner := start(methods[0], false)
+			select {
+			case rec := <-winner:
+				want := http.StatusNoContent
+				if methods[0] == http.MethodPut {
+					want = http.StatusCreated
+				}
+				require.Equal(t, want, rec.Code, rec.Body.String())
+			case <-ctx.Done():
+				t.Fatal("winner did not commit while contender paused")
+			}
+			committed := caldavGET(t, e, path)
+			if methods[0] == http.MethodPut {
+				require.Equal(t, http.StatusOK, committed.Code)
+				require.Contains(t, committed.Body.String(), "SUMMARY:committed delete contender winner")
+				require.NotEqual(t, before.Header().Get("ETag"), committed.Header().Get("ETag"))
+			} else {
+				require.Equal(t, http.StatusNotFound, committed.Code)
+			}
+			updates := events.CountDispatchedEvents((&models.TaskUpdatedEvent{}).Name())
+			deletes := events.CountDispatchedEvents((&models.TaskDeletedEvent{}).Name())
+			release()
+			select {
+			case rec := <-loser:
+				require.Equal(t, http.StatusPreconditionFailed, rec.Code, rec.Body.String())
+			case <-ctx.Done():
+				t.Fatal("loser did not finish after release")
+			}
+			after := caldavGET(t, e, path)
+			assert.Equal(t, committed.Code, after.Code)
+			assert.Equal(t, committed.Body.String(), after.Body.String())
+			assert.Equal(t, committed.Header().Get("ETag"), after.Header().Get("ETag"))
+			assert.Equal(t, updates, events.CountDispatchedEvents((&models.TaskUpdatedEvent{}).Name()))
+			assert.Equal(t, deletes, events.CountDispatchedEvents((&models.TaskDeletedEvent{}).Name()))
+			db.AssertMissing(t, "labels", map[string]interface{}{"title": "rejected delete contender loser"})
+		})
+	}
+}
 
 func TestETagBehavior(t *testing.T) {
 	t.Run("GET returns ETag header", func(t *testing.T) {
@@ -33,10 +201,7 @@ func TestETagBehavior(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rec.Code)
 
 		etag := rec.Header().Get("ETag")
-		assert.NotEmpty(t, etag, "GET should return an ETag header")
-		// ETag must be a quoted string per HTTP spec
-		assert.True(t, len(etag) >= 2 && etag[0] == '"' && etag[len(etag)-1] == '"',
-			"ETag must be a quoted string. Got: %s", etag)
+		require.Equal(t, strongResourceTag(rec.Body.String()), etag)
 	})
 
 	t.Run("Same resource returns same ETag on repeated GET", func(t *testing.T) {
@@ -44,6 +209,10 @@ func TestETagBehavior(t *testing.T) {
 
 		rec1 := caldavGET(t, e, "/dav/projects/36/uid-caldav-test.ics")
 		rec2 := caldavGET(t, e, "/dav/projects/36/uid-caldav-test.ics")
+		require.Equal(t, http.StatusOK, rec1.Code)
+		require.Equal(t, http.StatusOK, rec2.Code)
+		require.Equal(t, rec1.Body.String(), rec2.Body.String())
+		require.Equal(t, strongResourceTag(rec1.Body.String()), rec1.Header().Get("ETag"))
 
 		etag1 := rec1.Header().Get("ETag")
 		etag2 := rec2.Header().Get("ETag")
@@ -59,49 +228,51 @@ func TestETagBehavior(t *testing.T) {
 		vtodo := NewVTodo("etag-change-test", "ETag Change Test").Build()
 		rec1 := caldavPUT(t, e, "/dav/projects/36/etag-change-test.ics", vtodo)
 		require.Equal(t, http.StatusCreated, rec1.Code)
+		// Hold persisted timestamps equal across the edit. This deterministically
+		// exposes second-based validators without waiting for a clock boundary.
+		stamp := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+		setETagTestTimestamp(t, "etag-change-test", stamp)
 
 		// Get its ETag
 		rec2 := caldavGET(t, e, "/dav/projects/36/etag-change-test.ics")
+		require.Equal(t, http.StatusOK, rec2.Code)
 		etag1 := rec2.Header().Get("ETag")
-
-		// ETag uses second-precision timestamps, so we must wait to ensure a different value
-		time.Sleep(time.Second)
+		assert.Equal(t, strongResourceTag(rec2.Body.String()), etag1)
 
 		// Update the task
 		vtodoUpdated := NewVTodo("etag-change-test", "ETag Change Test UPDATED").
-			DtStamp(time.Now().Add(time.Second).UTC()).
 			Build()
 		rec3 := caldavPUT(t, e, "/dav/projects/36/etag-change-test.ics", vtodoUpdated)
 		require.True(t, rec3.Code >= 200 && rec3.Code < 300)
+		setETagTestTimestamp(t, "etag-change-test", stamp)
 
 		// Get the new ETag
 		rec4 := caldavGET(t, e, "/dav/projects/36/etag-change-test.ics")
+		require.Equal(t, http.StatusOK, rec4.Code)
 		etag2 := rec4.Header().Get("ETag")
-
-		if etag1 != "" && etag2 != "" {
-			assert.NotEqual(t, etag1, etag2,
-				"ETag should change after task is updated. Before: %s, After: %s", etag1, etag2)
-		}
+		assert.NotEqual(t, rec2.Body.String(), rec4.Body.String())
+		assert.Equal(t, strongResourceTag(rec4.Body.String()), etag2)
+		assert.NotEqual(t, etag1, etag2)
 	})
 
 	t.Run("PROPFIND ETag matches GET ETag", func(t *testing.T) {
-		t.Skip("Known bug: caldav-go formats ETags differently in HTTP headers vs XML properties")
 		e := setupTestEnv(t)
 
 		// Get ETag via GET
 		getResp := caldavGET(t, e, "/dav/projects/36/uid-caldav-test.ics")
+		require.Equal(t, http.StatusOK, getResp.Code)
 		getETag := getResp.Header().Get("ETag")
+		require.Equal(t, strongResourceTag(getResp.Body.String()), getETag)
 
 		// Get ETag via PROPFIND
 		propfindResp := caldavPROPFIND(t, e, "/dav/projects/36/uid-caldav-test.ics", "0", PropfindResourceProperties)
+		require.Equal(t, http.StatusMultiStatus, propfindResp.Code)
 		ms := parseMultistatus(t, propfindResp)
 		require.Len(t, ms.Responses, 1)
 		propfindETag := getSuccessfulProp(t, ms.Responses[0]).GetETag
 
-		if getETag != "" && propfindETag != "" {
-			assert.Equal(t, getETag, propfindETag,
-				"ETag from GET and PROPFIND should match")
-		}
+		assert.Equal(t, "/dav/projects/36/uid-caldav-test.ics", ms.Responses[0].Href)
+		assert.Equal(t, getETag, propfindETag)
 	})
 
 	t.Run("Different tasks have different ETags", func(t *testing.T) {
@@ -113,11 +284,22 @@ func TestETagBehavior(t *testing.T) {
 		etag1 := rec1.Header().Get("ETag")
 		etag2 := rec2.Header().Get("ETag")
 
-		if etag1 != "" && etag2 != "" {
-			assert.NotEqual(t, etag1, etag2,
-				"Different tasks should have different ETags")
-		}
+		require.Equal(t, http.StatusOK, rec1.Code)
+		require.Equal(t, http.StatusOK, rec2.Code)
+		assert.Equal(t, strongResourceTag(rec1.Body.String()), etag1)
+		assert.Equal(t, strongResourceTag(rec2.Body.String()), etag2)
+		assert.NotEqual(t, etag1, etag2)
 	})
+}
+
+func setETagTestTimestamp(t *testing.T, uid string, stamp time.Time) {
+	t.Helper()
+	s := db.NewSession()
+	defer s.Close()
+	n, err := s.Table("tasks").Where("uid = ?", uid).Update(map[string]interface{}{"created": stamp, "updated": stamp})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.NoError(t, s.Commit())
 }
 
 func TestCTagBehavior(t *testing.T) {

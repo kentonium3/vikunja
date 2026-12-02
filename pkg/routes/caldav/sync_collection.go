@@ -150,7 +150,7 @@ func handleSyncCollectionReport(c *echo.Context, body string, storage *VikunjaCa
 		return writeForbiddenValidSyncToken(c)
 	}
 
-	rr, err := storage.getProjectRessource(true)
+	rr, err := storage.getProjectRessource()
 	if errors.Is(err, errs.ResourceNotFoundError) {
 		return c.String(http.StatusNotFound, "Project not found")
 	}
@@ -238,9 +238,32 @@ func writeSyncResponse(
 	sb.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n")
 	sb.WriteString(`<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">` + "\n")
 
+	// A changed higher-ID duplicate can trigger a delta even though GET still
+	// selects the unchanged lower ID. Resolve against the complete loaded batch,
+	// before emitting any changed href, rather than selecting from delta rows.
+	canonical := make(map[string]*models.TaskWithComments, len(rr.projectTasks))
+	for _, task := range rr.projectTasks {
+		if previous := canonical[task.UID]; previous == nil || task.ID < previous.ID {
+			canonical[task.UID] = task
+		}
+	}
+	for _, deleted := range deletions {
+		if live := canonical[deleted.UID]; live != nil {
+			tasks = append(tasks, live)
+		}
+	}
+	emitted := map[string]bool{}
 	for _, t := range tasks {
+		if selected := canonical[t.UID]; selected != nil {
+			t = selected
+		}
+		if emitted[t.UID] {
+			continue
+		}
+		emitted[t.UID] = true
 		href := taskURL(rr.project.ID, &t.Task)
-		etag := `"` + strconv.FormatInt(t.ID, 10) + `-` + strconv.FormatInt(t.Updated.Unix(), 10) + `"`
+		resource := caldavpkg.DeriveResource(rr.project, t)
+		etag := resource.ETag()
 
 		sb.WriteString("  <D:response>\n")
 		sb.WriteString("    <D:href>" + xmlEscape(href) + "</D:href>\n")
@@ -248,8 +271,7 @@ func writeSyncResponse(
 		sb.WriteString("      <D:prop>\n")
 		sb.WriteString("        <D:getetag>" + xmlEscape(etag) + "</D:getetag>\n")
 		if includeCalendarData {
-			project := rr.project
-			calData := caldavpkg.GetCaldavTodosForTasks(project, []*models.TaskWithComments{t})
+			calData := resource.Content()
 			sb.WriteString("        <C:calendar-data>" + xmlEscape(calData) + "</C:calendar-data>\n")
 		}
 		sb.WriteString("      </D:prop>\n")
@@ -259,6 +281,10 @@ func writeSyncResponse(
 	}
 
 	for _, d := range deletions {
+		if emitted[d.UID] {
+			continue
+		}
+		emitted[d.UID] = true
 		href := taskURL(rr.project.ID, d)
 		sb.WriteString("  <D:response>\n")
 		sb.WriteString("    <D:href>" + xmlEscape(href) + "</D:href>\n")

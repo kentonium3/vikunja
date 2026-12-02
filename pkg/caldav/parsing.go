@@ -19,6 +19,7 @@ package caldav
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -196,6 +197,7 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 		for _, label := range t.Labels {
 			categories = append(categories, label.Title)
 		}
+		slices.Sort(categories)
 		var alarms []Alarm
 		for _, reminder := range t.Reminders {
 			alarms = append(alarms, Alarm{
@@ -204,6 +206,7 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 				RelativeTo: reminder.RelativeTo,
 			})
 		}
+		alarms = canonicalAlarms(alarms, t.Title)
 
 		var relations []Relation
 		for reltype, tasks := range t.RelatedTasks {
@@ -214,6 +217,7 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 				})
 			}
 		}
+		relations = canonicalRelations(relations)
 
 		caldavtodos = append(caldavtodos, &Todo{
 			Timestamp:   t.Updated,

@@ -33,9 +33,11 @@ import (
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/user"
+	ics "github.com/arran4/golang-ical"
 	"github.com/labstack/echo/v5"
 	"github.com/samedi/caldav-go"
 	"github.com/samedi/caldav-go/data"
+	"github.com/samedi/caldav-go/handlers"
 	"github.com/samedi/caldav-go/lib"
 )
 
@@ -158,14 +160,21 @@ func ProjectHandler(c *echo.Context) error {
 		}
 	}
 
-	response := caldav.HandleRequestWithConfig(c.Request(), caldavConfig(storage, ProjectHomeSetPath))
-	response.Write(c.Response())
+	if c.Request().Method == http.MethodPut || c.Request().Method == http.MethodDelete {
+		storage.condition = parseResourceCondition(c.Request().Header)
+	}
+	storage.requestContext = c.Request().Context()
+	response := caldav.HandleRequestWithConfig(conditionalRequest(c.Request(), storage.condition), caldavConfig(storage, ProjectHomeSetPath))
+	writeResourceResponse(c, response, storage)
 	return nil
 }
 
 // TaskHandler is the handler which manages updating/deleting a single task
 func TaskHandler(c *echo.Context) error {
 	project, err := getProjectFromParam(c)
+	if models.IsErrProjectDoesNotExist(err) {
+		return c.String(http.StatusNotFound, "Project not found")
+	}
 
 	// PROPPATCH on a task resource gets the same 207/403 refusal as on a
 	// collection, rather than caldav-go's blanket 501 (see ProjectHandler).
@@ -214,10 +223,11 @@ func TaskHandler(c *echo.Context) error {
 		task:    &models.Task{UID: taskUID},
 		user:    u,
 	}
-	projectNotFound := func() error { return models.ErrProjectDoesNotExist{ID: project.ID} }
+	projectNotFound := func() error { return c.String(http.StatusNotFound, "Project not found") }
 
+	var body []byte
 	if c.Request().Method == http.MethodPut {
-		body, err := io.ReadAll(io.LimitReader(c.Request().Body, caldav2.MaxVCalendarSize+1))
+		body, err = io.ReadAll(io.LimitReader(c.Request().Body, caldav2.MaxVCalendarSize+1))
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "Could not read request body").Wrap(err)
 		}
@@ -227,8 +237,35 @@ func TaskHandler(c *echo.Context) error {
 		c.Request().Body = io.NopCloser(bytes.NewBuffer(body))
 	}
 
-	response := caldav.HandleRequestWithConfig(c.Request(), caldavConfig(storage, principalPathForUser(u.Username)))
-	response.Write(c.Response())
+	s := db.NewSession()
+	canRead, readErr := storage.canReadCollection(s)
+	s.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if !canRead {
+		return c.String(http.StatusNotFound, "Project not found")
+	}
+
+	if c.Request().Method == http.MethodPut {
+		if _, _, err := caldav2.ParseTaskFromVTODO(string(body)); err != nil {
+			// Keep the ordinary refusal for a valid calendar containing an
+			// unsupported component, including VEVENT. Invalid task data still
+			// precedes conditional status evaluation.
+			calendar, parseErr := ics.ParseCalendar(strings.NewReader(string(body)))
+			if parseErr == nil && len(calendar.Components) > 0 {
+				return echo.NewHTTPError(http.StatusForbidden, "Invalid task")
+			}
+			return models.ErrInvalidData{Message: "Invalid task"}
+		}
+	}
+
+	if c.Request().Method == http.MethodPut || c.Request().Method == http.MethodDelete {
+		storage.condition = parseResourceCondition(c.Request().Header)
+	}
+	storage.requestContext = c.Request().Context()
+	response := caldav.HandleRequestWithConfig(conditionalRequest(c.Request(), storage.condition), caldavConfig(storage, principalPathForUser(u.Username)))
+	writeResourceResponse(c, response, storage)
 	return nil
 }
 
@@ -357,6 +394,9 @@ func getProjectFromParam(c *echo.Context) (project *models.ProjectWithTasksAndBu
 	if intParam < models.FavoritesPseudoProjectID {
 		var sf *models.SavedFilter
 		sf, err = models.GetSavedFilterSimpleByID(s, models.GetSavedFilterIDFromProjectID(intParam))
+		if models.IsErrSavedFilterDoesNotExist(err) {
+			return nil, models.ErrProjectDoesNotExist{}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -372,4 +412,22 @@ func getProjectFromParam(c *echo.Context) (project *models.ProjectWithTasksAndBu
 
 	project = &models.ProjectWithTasksAndBuckets{Project: *p}
 	return
+}
+
+func writeResourceResponse(c *echo.Context, response *handlers.Response, storage *VikunjaCaldavProjectStorage) {
+	if status := caldavMutationErrorStatus(response.Error); status != 0 {
+		response.Status = status
+		response.Error = nil
+		response.Body = ""
+		for key := range response.Header {
+			if strings.EqualFold(key, "ETag") {
+				delete(response.Header, key)
+			}
+		}
+	}
+	if response.Status == http.StatusOK && storage.responseResource != nil && (c.Request().Method == http.MethodGet || c.Request().Method == http.MethodHead) {
+		response.Header.Set("Content-Length", strconv.FormatInt(storage.responseResource.Size(), 10))
+	}
+	omitSuccessfulPUTETag(c.Request().Method, response.Status, response.Header)
+	response.Write(c.Response())
 }

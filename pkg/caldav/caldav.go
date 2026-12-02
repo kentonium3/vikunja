@@ -17,6 +17,7 @@
 package caldav
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -300,6 +301,50 @@ RELATED-TO:`)
 
 		b.WriteString(escapeICalText(r.UID))
 	}
+}
+
+func canonicalAlarms(alarms []Alarm, taskDescription string) []Alarm {
+	type projectedAlarm struct {
+		alarm Alarm
+		key   string
+	}
+	projected := make([]projectedAlarm, len(alarms))
+	for i, alarm := range alarms {
+		var b strings.Builder
+		// Use the writer itself so every emitted trigger/description value is a sort key.
+		writeAlarms(&b, []Alarm{alarm}, taskDescription)
+		projected[i] = projectedAlarm{
+			alarm: alarm,
+			key:   b.String(),
+		}
+	}
+	// Descending rendered keys retain the established absolute-before-relative alarm order.
+	slices.SortFunc(projected, func(a, b projectedAlarm) int { return strings.Compare(b.key, a.key) })
+	for i, alarm := range projected {
+		alarms[i] = alarm.alarm
+	}
+	return alarms
+}
+
+func canonicalRelations(relations []Relation) []Relation {
+	type projectedRelation struct {
+		relation Relation
+		key      string
+	}
+	projected := make([]projectedRelation, len(relations))
+	for i, relation := range relations {
+		var b strings.Builder
+		writeRelations(&b, []Relation{relation})
+		projected[i] = projectedRelation{
+			relation: relation,
+			key:      b.String(),
+		}
+	}
+	slices.SortFunc(projected, func(a, b projectedRelation) int { return strings.Compare(a.key, b.key) })
+	for i, relation := range projected {
+		relations[i] = relation.relation
+	}
+	return relations
 }
 
 func makeCalDavTimeFromTimeStamp(ts time.Time) (caldavtime string) {

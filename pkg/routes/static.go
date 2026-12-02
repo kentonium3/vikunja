@@ -284,7 +284,9 @@ func setupStaticFrontendFilesHandler(e *echo.Echo) {
 		Level:     6,
 		MinLength: 256,
 		Skipper: func(c *echo.Context) bool {
-			return strings.HasPrefix(c.Path(), "/api/")
+			method := c.Request().Method
+			taskRead := (method == http.MethodGet || method == http.MethodHead) && c.Path() == "/dav/projects/:project/:task"
+			return strings.HasPrefix(c.Path(), "/api/") || taskRead
 		},
 	}))
 

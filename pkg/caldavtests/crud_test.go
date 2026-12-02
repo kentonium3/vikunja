@@ -43,7 +43,7 @@ func TestCRUDCreate(t *testing.T) {
 			"PUT of new resource should return 201. Body:\n%s", rec.Body.String())
 	})
 
-	t.Run("PUT new task sets ETag in response", func(t *testing.T) {
+	t.Run("PUT new task omits ETag and GET supplies validator", func(t *testing.T) {
 		e := setupTestEnv(t)
 
 		vtodo := NewVTodo("test-etag-uid", "Test ETag Task").Build()
@@ -52,9 +52,10 @@ func TestCRUDCreate(t *testing.T) {
 
 		assert.Equal(t, http.StatusCreated, rec.Code)
 
-		etag := rec.Header().Get("ETag")
-		assert.NotEmpty(t, etag,
-			"PUT response should include ETag header for the newly created resource")
+		assert.Empty(t, rec.Header().Get("ETag"))
+		get := caldavGET(t, e, "/dav/projects/36/test-etag-uid.ics")
+		assert.Equal(t, http.StatusOK, get.Code)
+		assert.NotEmpty(t, get.Header().Get("ETag"))
 	})
 
 	t.Run("Created task is retrievable via GET", func(t *testing.T) {
@@ -246,21 +247,19 @@ func TestCRUDUpdate(t *testing.T) {
 		vtodo := NewVTodo("test-etag-change-uid", "ETag Change Test").Build()
 		rec1 := caldavPUT(t, e, "/dav/projects/36/test-etag-change-uid.ics", vtodo)
 		assert.Equal(t, http.StatusCreated, rec1.Code)
-		etag1 := rec1.Header().Get("ETag")
-
-		// ETag uses second-precision timestamps, so we must wait to ensure a different value
-		time.Sleep(time.Second)
+		etag1 := caldavGET(t, e, "/dav/projects/36/test-etag-change-uid.ics").Header().Get("ETag")
 
 		// Update
 		vtodoUpdated := NewVTodo("test-etag-change-uid", "ETag Change Test Updated").Build()
 		rec2 := caldavPUT(t, e, "/dav/projects/36/test-etag-change-uid.ics", vtodoUpdated)
-		etag2 := rec2.Header().Get("ETag")
+		assert.Equal(t, http.StatusCreated, rec2.Code)
+		etag2 := caldavGET(t, e, "/dav/projects/36/test-etag-change-uid.ics").Header().Get("ETag")
 
 		// ETags should differ after update
-		if etag1 != "" && etag2 != "" {
-			assert.NotEqual(t, etag1, etag2,
-				"ETag should change after update. Before: %s, After: %s", etag1, etag2)
-		}
+		assert.NotEmpty(t, etag1)
+		assert.NotEmpty(t, etag2)
+		assert.NotEqual(t, etag1, etag2,
+			"ETag should change after update. Before: %s, After: %s", etag1, etag2)
 	})
 
 	t.Run("PUT update preserves UID", func(t *testing.T) {
