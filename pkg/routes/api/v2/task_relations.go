@@ -30,7 +30,7 @@ import (
 //
 // Both operations reuse handler.DoCreate/DoDelete; CanCreate enforces write on
 // the base task + read on the other task and rejects invalid kinds, CanDelete
-// enforces write on the base task. The only custom part is mapping the path
+// enforces write on the base task + read on the other task. The only custom part is mapping the path
 // segments onto the model.
 func RegisterTaskRelationRoutes(api huma.API) {
 	tags := []string{"tasks"}
@@ -47,7 +47,7 @@ func RegisterTaskRelationRoutes(api huma.API) {
 	Register(api, huma.Operation{
 		OperationID: "tasks-relations-delete",
 		Summary:     "Delete a task relation",
-		Description: "Removes the relation identified by the base task, relation kind and other task. The automatically created inverse relation is removed as well. The authenticated user needs write access to the base task.",
+		Description: "Removes the relation identified by the base task, relation kind and other task. The automatically created inverse relation is removed as well. The authenticated user needs write access to the base task and at least read access to the other task.",
 		Method:      http.MethodDelete,
 		Path:        "/tasks/{task}/relations/{relationKind}/{otherTask}",
 		Tags:        tags,

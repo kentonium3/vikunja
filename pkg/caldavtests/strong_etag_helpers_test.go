@@ -14,29 +14,34 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-package caldav
+package caldavtests
 
-import "testing"
+import (
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
 
-func Test_getRruleFromInterval(t *testing.T) {
-	tests := []struct {
-		name         string
-		interval     int64
-		wantFreq     string
-		wantInterval int64
-	}{
-		{"seconds", 435, "SECONDLY", 435},
-		{"minutes", 120, "MINUTELY", 2},
-		{"hours", 7200, "HOURLY", 2},
-		{"daily", 86400, "DAILY", 1},
-		{"weekly", 1209600, "WEEKLY", 2},
+	"github.com/labstack/echo/v5"
+)
+
+func strongResourceTag(content string) string {
+	return fmt.Sprintf(`"caldav-v1-%x"`, sha256.Sum256([]byte(content)))
+}
+
+// Unlike the legacy map[string]string helper, this preserves repeated fields
+// and deliberately noncanonical Go header-map spellings.
+func strongRequest(t *testing.T, e *echo.Echo, method, path, body string, header http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header = header.Clone()
+	if req.Header == nil {
+		req.Header = make(http.Header)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotFreq, gotInterval := getRruleFromInterval(tt.interval)
-			if gotFreq != tt.wantFreq || gotInterval != tt.wantInterval {
-				t.Errorf("getRruleFromInterval() = %s,%d; want %s,%d", gotFreq, gotInterval, tt.wantFreq, tt.wantInterval)
-			}
-		})
-	}
+	req.SetBasicAuth(testuser15.Username, fixturePassword)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	return rec
 }

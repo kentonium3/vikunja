@@ -28,7 +28,6 @@ import (
 
 	"code.vikunja.io/api/pkg/caldav"
 	"code.vikunja.io/api/pkg/db"
-	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/richtext"
@@ -59,13 +58,23 @@ type VikunjaCaldavProjectStorage struct {
 	// Used when handling a single task, like updating
 	task *models.Task
 	// The current user
-	user        *user2.User
-	isPrincipal bool
-	isEntry     bool // Entry level handling should only return a link to the principal url
+	user             *user2.User
+	isPrincipal      bool
+	isEntry          bool // Entry level handling should only return a link to the principal url
+	condition        resourceCondition
+	requestContext   context.Context
+	responseResource *caldav.Resource
 }
 
 // GetResources returns either all projects, links to the principal, or only one project, depending on the request
 func (vcls *VikunjaCaldavProjectStorage) GetResources(rpath string, withChildren bool) ([]data.Resource, error) {
+	if vcls.task != nil {
+		r, _, err := vcls.GetResource(rpath)
+		if err != nil {
+			return nil, err
+		}
+		return []data.Resource{*r}, nil
+	}
 
 	// It looks like we need to have the same handler for returning both the calendar home set and the user principal
 	// Since the client seems to ignore the whatever is being returned in the first request and just makes a second one
@@ -99,7 +108,7 @@ func (vcls *VikunjaCaldavProjectStorage) GetResources(rpath string, withChildren
 	// If vcls.project.ID is != 0, this means the user is doing a PROPFIND request to /projects/:project
 	// Which means we need to get only one project
 	if vcls.project != nil && vcls.project.ID != 0 {
-		rr, err := vcls.getProjectRessource(true)
+		rr, err := vcls.getProjectRessource()
 		if err != nil {
 			return nil, err
 		}
@@ -184,9 +193,8 @@ func principalPathForUser(username string) string {
 	return withTrailingSlash(PrincipalBasePath + `/` + username)
 }
 
-// GetResourcesByList fetches a list of resources from a slice of paths
-func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (resources []data.Resource, err error) {
-
+// parseResourcePaths keeps malformed hrefs out of UID and membership queries.
+func parseResourcePaths(rpaths []string) ([]string, map[string]int64) {
 	// Path format: /dav/projects/{projectID}/{uid}.ics.
 	// Remember the href's project ID per uid so the consistency check below
 	// can drop tasks requested via the wrong project (GHSA-48ch-p4gq-x46x).
@@ -216,12 +224,29 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 		uidURLProjects[uid] = urlProjectID
 	}
 
+	return uids, uidURLProjects
+}
+
+// GetResourcesByList fetches a list of resources from a slice of paths
+func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (resources []data.Resource, err error) {
+
+	uids, uidURLProjects := parseResourcePaths(rpaths)
+
 	if len(uids) == 0 {
 		return
 	}
 
 	s := db.NewSession()
 	defer s.Close()
+
+	if vcls.project != nil && vcls.project.ID != 0 {
+		if err := vcls.refreshCollection(s); err != nil {
+			if errors.Is(err, errs.ResourceNotFoundError) || models.IsErrSavedFilterDoesNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+	}
 
 	// GetTasksByUIDs...
 	// Parse these into resources...
@@ -231,6 +256,15 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 		return
 	}
 
+	slices.SortFunc(tasks, func(a, b *models.Task) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
 	// One membership lookup for the whole request: a multiget REPORT can name thousands
 	// of hrefs and TaskCollection.ReadAll is expensive.
 	var candidates []int64
@@ -272,9 +306,15 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 			continue
 		}
 		emitted[href] = true
-		rr := VikunjaProjectResourceAdapter{
-			task: t,
+		project := vcls.project
+		if project == nil || project.ID != urlProjectID {
+			p, err := models.GetProjectSimpleByID(s, urlProjectID)
+			if err != nil {
+				return nil, err
+			}
+			project = &models.ProjectWithTasksAndBuckets{Project: *p}
 		}
+		rr := VikunjaProjectResourceAdapter{project: project, task: t}
 		addTaskResource(urlProjectID, t, &rr, &resources)
 	}
 
@@ -287,39 +327,27 @@ func (vcls *VikunjaCaldavProjectStorage) GetResourcesByList(rpaths []string) (re
 }
 
 // GetResourcesByFilters fetches a project of resources with a filter
-func (vcls *VikunjaCaldavProjectStorage) GetResourcesByFilters(rpath string, filter *data.ResourceFilter) ([]data.Resource, error) {
+func (vcls *VikunjaCaldavProjectStorage) GetResourcesByFilters(_ string, filter *data.ResourceFilter) ([]data.Resource, error) {
 
-	// If we already have a project saved, that means the user is making a REPORT request to find out if
-	// anything changed, in that case we need to return all tasks.
-	// That project is coming from a previous "getProjectRessource" in L177
-	if vcls.project.Tasks != nil {
-		var resources []data.Resource
-		for i := range vcls.project.Tasks {
-			rr := VikunjaProjectResourceAdapter{
-				project:      vcls.project,
-				task:         &vcls.project.Tasks[i].Task,
-				isCollection: false,
-			}
-			r := data.NewResource(taskURL(vcls.project.ID, &vcls.project.Tasks[i].Task), &rr)
-			r.Name = vcls.project.Tasks[i].Title
-			if !matchesTodoFilter(filter, &r) {
-				continue
-			}
-			resources = append(resources, r)
-		}
-		return resources, nil
-	}
-
-	// This is used to get all
-	rr, err := vcls.getProjectRessource(false)
-	if err != nil {
+	if _, err := vcls.getProjectRessource(); err != nil {
 		return nil, err
 	}
-	r := data.NewResource(vcls.hrefFor(rpath), &rr)
-	r.Name = vcls.project.Title
-	return []data.Resource{r}, nil
-	// For now, filtering is disabled.
-	// return vcls.GetResources(rpath, false)
+	resources := []data.Resource{}
+	emitted := map[string]bool{}
+	for _, t := range vcls.project.Tasks {
+		href := taskURL(vcls.project.ID, &t.Task)
+		if emitted[href] {
+			continue
+		}
+		emitted[href] = true
+		rr := VikunjaProjectResourceAdapter{project: vcls.project, task: &t.Task}
+		r := data.NewResource(href, &rr)
+		r.Name = t.Title
+		if matchesTodoFilter(filter, &r) {
+			resources = append(resources, r)
+		}
+	}
+	return resources, nil
 }
 
 // caldav-go only evaluates time-range on VEVENTs, so a VTODO query with one would match
@@ -480,72 +508,37 @@ func (vcls *VikunjaCaldavProjectStorage) GetResource(rpath string) (*data.Resour
 
 	// If the task is not nil, we need to get the task and not the project
 	if vcls.task != nil {
+
 		s := db.NewSession()
 		defer s.Close()
-
-		// save and override the updated unix date to not break any later etag checks
-		updated := vcls.task.Updated
-		tasks, err := models.GetTasksByUIDs(s, []string{vcls.task.UID}, vcls.user)
+		task, err := vcls.resolveTask(s, vcls.task.UID)
 		if err != nil {
-			_ = s.Rollback()
-			if models.IsErrTaskDoesNotExist(err) {
-				return nil, false, errs.ResourceNotFoundError
-			}
 			return nil, false, err
 		}
-
-		if len(tasks) < 1 {
-			_ = s.Rollback()
+		if task == nil {
+			if vcls.condition.present {
+				if !models.IsPseudoProjectID(vcls.project.ID) {
+					if err := vcls.checkCollectionWrite(s, nil); err != nil {
+						return nil, false, err
+					}
+				}
+				return nil, false, vcls.condition.check("", false)
+			}
 			return nil, false, errs.ResourceNotFoundError
 		}
-		task := tasks[0]
-
-		// The URL project must match the task's real project (GHSA-48ch-p4gq-x46x).
-		if vcls.project != nil && vcls.project.ID != 0 && task.ProjectID != vcls.project.ID {
-			if !models.IsPseudoProjectID(vcls.project.ID) {
-				_ = s.Rollback()
-				return nil, false, errs.ResourceNotFoundError
-			}
-
-			// tasks.uid has no unique index, so the first candidate may be a same-UID sibling.
-			task = nil
-			for _, candidate := range tasks {
-				inCollection, err := vcls.collectionContains(s, candidate.ID)
-				if err != nil {
-					_ = s.Rollback()
-					return nil, false, err
-				}
-				if inCollection {
-					task = candidate
-					break
-				}
-			}
-			if task == nil {
-				_ = s.Rollback()
-				return nil, false, errs.ResourceNotFoundError
-			}
-		}
-
+		vcls.task = task
+		rr := VikunjaProjectResourceAdapter{project: vcls.project, task: task}
+		rr.GetContent()
+		vcls.responseResource = &rr.resource
 		if err := s.Commit(); err != nil {
 			return nil, false, err
-		}
-
-		vcls.task = task
-
-		if updated.Unix() > 0 {
-			vcls.task.Updated = updated
-		}
-
-		rr := VikunjaProjectResourceAdapter{
-			project: vcls.project,
-			task:    vcls.task,
 		}
 		r := data.NewResource(vcls.hrefFor(rpath), &rr)
 		return &r, true, nil
 	}
 
 	// Otherwise get the project with all tasks
-	rr, err := vcls.getProjectRessource(true)
+	rr, err := vcls.getProjectRessource()
 	if err != nil {
 		return nil, false, err
 	}
@@ -563,116 +556,7 @@ func (vcls *VikunjaCaldavProjectStorage) GetShallowResource(rpath string) (*data
 
 // CreateResource creates a new resource
 func (vcls *VikunjaCaldavProjectStorage) CreateResource(rpath, content string) (*data.Resource, error) {
-
-	if vcls.project == nil {
-		return nil, errs.ForbiddenError
-	}
-
-	s := db.NewSession()
-	defer s.Close()
-
-	// Denying here would make PUT an oracle for collections every other verb answers 404 for.
-	canRead, err := vcls.canReadCollection(s)
-	if err != nil {
-		_ = s.Rollback()
-		return nil, err
-	}
-	if !canRead {
-		_ = s.Rollback()
-		log.Debugf("User %v tried to create a caldav resource in project %v which they are not allowed to access", vcls.user.Username, vcls.project.ID)
-		return nil, errs.ResourceNotFoundError
-	}
-
-	vTask, _, err := caldav.ParseTaskFromVTODO(content)
-	if err != nil {
-		log.Errorf("[CALDAV] Failed to parse VTODO in CreateResource: %v", err)
-		log.Debugf("[CALDAV] VTODO content that failed to parse: %s", content)
-		_ = s.Rollback()
-		return nil, errs.ForbiddenError
-	}
-
-	vTask.ProjectID = vcls.project.ID
-
-	// A client PUTting a UID that already exists is syncing a stale href - typically after
-	// the task moved to another project or out of this collection. Creating a second task
-	// would silently fork it (#3482), and answering 403 would strand the client on a
-	// permanent denial, so 404 and let it resync to the real collection.
-	if vTask.UID != "" {
-		existing, err := models.GetTasksByUIDs(s, []string{vTask.UID}, vcls.user)
-		if err != nil {
-			_ = s.Rollback()
-			return nil, err
-		}
-		if len(existing) > 0 {
-			_ = s.Rollback()
-			log.Debugf("[CALDAV] Refusing to create task with already existing UID %s in project %d", vTask.UID, vcls.project.ID)
-			return nil, errs.ResourceNotFoundError
-		}
-	}
-
-	// Check the permissions
-	canCreate, err := denyArchived(vTask.CanCreate(s, vcls.user))
-	if err != nil {
-		log.Errorf("[CALDAV] Permission check failed in CreateResource for user %s, project %d: %v", vcls.user.Username, vcls.project.ID, err)
-		_ = s.Rollback()
-		return nil, err
-	}
-	if !canCreate {
-		log.Warningf("[CALDAV] User %s does not have permission to create task in project %d", vcls.user.Username, vcls.project.ID)
-		_ = s.Rollback()
-		return nil, errs.ForbiddenError
-	}
-
-	// Inbound CalDAV descriptions are markdown; store them as canonical HTML.
-	if err := applyDescriptionFromMarkdown(s, vcls.user, vTask, ""); err != nil {
-		log.Errorf("[CALDAV] Failed to convert description in CreateResource: %v", err)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, caldavTaskWriteError(err)
-	}
-
-	// Create the task
-	err = vTask.Create(s, vcls.user)
-	if err != nil {
-		log.Errorf("[CALDAV] Failed to create task in CreateResource: %v, task: %+v", err, vTask)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, caldavTaskWriteError(err)
-	}
-
-	vcls.task.ID = vTask.ID
-	err = persistLabels(s, vcls.user, vcls.task, vTask.Labels)
-	if err != nil {
-		log.Errorf("[CALDAV] Failed to persist labels in CreateResource: %v, labels: %+v", err, vTask.Labels)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, err
-	}
-
-	vcls.task.ProjectID = vcls.project.ID
-	err = persistRelations(s, vcls.user, vcls.task, vTask.RelatedTasks)
-	if err != nil {
-		log.Errorf("[CALDAV] Failed to persist relations in CreateResource: %v, relations: %+v", err, vTask.RelatedTasks)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, err
-	}
-
-	if err := s.Commit(); err != nil {
-		log.Errorf("[CALDAV] Failed to commit transaction in CreateResource: %v", err)
-		events.CleanupPending(s)
-		return nil, err
-	}
-
-	events.DispatchPending(context.Background(), s)
-
-	// Build up the proper response
-	rr := VikunjaProjectResourceAdapter{
-		project: vcls.project,
-		task:    vTask,
-	}
-	r := data.NewResource(rpath, &rr)
-	return &r, nil
+	return vcls.putResource(rpath, content, true)
 }
 
 // applyDescriptionFromMarkdown converts a task's inbound CalDAV description
@@ -694,99 +578,21 @@ func applyDescriptionFromMarkdown(s *xorm.Session, viewer *user2.User, vTask *mo
 
 // UpdateResource updates a resource
 func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (*data.Resource, error) {
+	return vcls.putResource(rpath, content, false)
+}
 
-	s := db.NewSession()
-	defer s.Close()
-
-	if err := vcls.checkCollectionWrite(s, vcls.task); err != nil {
-		_ = s.Rollback()
-		return nil, err
-	}
-
-	vTask, props, err := caldav.ParseTaskFromVTODO(content)
-	if err != nil {
-		log.Errorf("[CALDAV] Failed to parse VTODO in UpdateResource: %v", err)
-		log.Debugf("[CALDAV] VTODO content that failed to parse: %s", content)
-		_ = s.Rollback()
-		return nil, errs.ForbiddenError
-	}
-
-	// At this point, we already have the right task in vcls.task, so we can use that ID directly
-	vTask.ID = vcls.task.ID
-
-	// Explicitly set the ProjectID in case the task now belongs to a different project:
-	vTask.ProjectID = vcls.project.ID
-	if models.IsPseudoProjectID(vcls.project.ID) {
-		// A pseudo id is no project to move the task into; leave it where it lives.
-		vTask.ProjectID = vcls.task.ProjectID
-	}
-
-	// Check the permissions
-	canUpdate, err := denyArchived(vTask.CanUpdate(s, vcls.user))
-	if err != nil {
-		log.Errorf("[CALDAV] Permission check failed in UpdateResource for user %s, task %d: %v", vcls.user.Username, vcls.task.ID, err)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, err
-	}
-	if !canUpdate {
-		log.Warningf("[CALDAV] User %s does not have permission to update task %d", vcls.user.Username, vcls.task.ID)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, errs.ForbiddenError
-	}
-
-	// vcls.task comes from an earlier, already committed session - overlaying onto it would lose concurrent writes.
-	storedTasks, err := models.GetTasksByUIDs(s, []string{vcls.task.UID}, vcls.user)
-	if err != nil {
-		log.Errorf("[CALDAV] Failed to re-read task in UpdateResource: %v", err)
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, err
-	}
-	if len(storedTasks) < 1 {
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, errs.ResourceNotFoundError
-	}
-
-	// tasks.uid has no unique index, so a UID can match several tasks - pick the one the permission check was made against.
-	var stored *models.Task
-	for _, t := range storedTasks {
-		if t.ID == vcls.task.ID {
-			stored = t
-			break
-		}
-	}
-	if stored == nil {
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, errs.ResourceNotFoundError
-	}
-
-	// Re-assert GHSA-48ch-p4gq-x46x: the GetResource guard ran in a different, already committed session.
-	inCollection, err := vcls.taskInCollection(s, stored)
-	if err != nil {
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, err
-	}
-	if !inCollection {
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return nil, errs.ResourceNotFoundError
-	}
-
+func (vcls *VikunjaCaldavProjectStorage) updateTask(s *xorm.Session, stored, vTask *models.Task, props caldav.ParsedVTODOProperties) (*models.Task, error) {
 	// Inbound markdown → canonical HTML, kept verbatim when unchanged.
 	if err := applyDescriptionFromMarkdown(s, vcls.user, vTask, stored.Description); err != nil {
 		log.Errorf("[CALDAV] Failed to convert description in UpdateResource: %v", err)
-		_ = s.Rollback()
-		events.CleanupPending(s)
 		return nil, caldavTaskWriteError(err)
 	}
 
 	// Overlay only what the VTODO expressed; everything else keeps its stored value.
 	base := *stored
+	// The RRULE string is authoritative: its structured form can't express every rule (e.g. BYEASTER),
+	// and a non-nil one would be re-serialised over the stored rule on update.
+	base.Repeat = nil
 	if props.Title {
 		base.Title = vTask.Title
 	}
@@ -811,16 +617,17 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 	if props.Color {
 		base.HexColor = vTask.HexColor
 	}
+	if props.Repeats {
+		base.Repeats = vTask.Repeats
+	}
 	// nil = no VALARM, keep stored reminders; non-nil (even empty) = client owns the alarm set.
 	if vTask.Reminders != nil {
 		base.Reminders = vTask.Reminders
 	}
 
-	err = base.Update(s, vcls.user)
+	err := base.Update(s, vcls.user)
 	if err != nil {
 		log.Errorf("[CALDAV] Failed to update task in UpdateResource: %v, task: %+v", err, base)
-		_ = s.Rollback()
-		events.CleanupPending(s)
 		return nil, caldavTaskWriteError(err)
 	}
 
@@ -829,8 +636,6 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 		err = persistLabels(s, vcls.user, &base, vTask.Labels)
 		if err != nil {
 			log.Errorf("[CALDAV] Failed to persist labels in UpdateResource: %v, labels: %+v", err, vTask.Labels)
-			_ = s.Rollback()
-			events.CleanupPending(s)
 			return nil, err
 		}
 		base.Labels = vTask.Labels
@@ -841,72 +646,12 @@ func (vcls *VikunjaCaldavProjectStorage) UpdateResource(rpath, content string) (
 		err = persistRelations(s, vcls.user, &base, vTask.RelatedTasks)
 		if err != nil {
 			log.Errorf("[CALDAV] Failed to persist relations in UpdateResource: %v, relations: %+v", err, vTask.RelatedTasks)
-			_ = s.Rollback()
-			events.CleanupPending(s)
 			return nil, err
 		}
 		base.RelatedTasks = vTask.RelatedTasks
 	}
 
-	if err := s.Commit(); err != nil {
-		log.Errorf("[CALDAV] Failed to commit transaction in UpdateResource: %v", err)
-		events.CleanupPending(s)
-		return nil, err
-	}
-
-	events.DispatchPending(context.Background(), s)
-
-	// base, not vTask: Update wrote back the Updated timestamp the etag is built from.
-	rr := VikunjaProjectResourceAdapter{
-		project: vcls.project,
-		task:    &base,
-	}
-	r := data.NewResource(rpath, &rr)
-	return &r, nil
-}
-
-// DeleteResource deletes a resource
-func (vcls *VikunjaCaldavProjectStorage) DeleteResource(_ string) error {
-	s := db.NewSession()
-	defer s.Close()
-
-	if err := vcls.checkCollectionWrite(s, vcls.task); err != nil {
-		_ = s.Rollback()
-		return err
-	}
-
-	if vcls.task == nil {
-		_ = s.Rollback()
-		return nil
-	}
-
-	canDelete, err := denyArchived(vcls.task.CanDelete(s, vcls.user))
-	if err != nil {
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return err
-	}
-	if !canDelete {
-		events.CleanupPending(s)
-		return errs.ForbiddenError
-	}
-
-	err = vcls.task.Delete(s, vcls.user)
-	if err != nil {
-		_ = s.Rollback()
-		events.CleanupPending(s)
-		return err
-	}
-
-	err = s.Commit()
-	if err != nil {
-		events.CleanupPending(s)
-		return err
-	}
-
-	events.DispatchPending(context.Background(), s)
-
-	return nil
+	return &base, nil
 }
 
 func persistLabels(s *xorm.Session, a web.Auth, task *models.Task, labels []*models.Label) (err error) {
@@ -1113,7 +858,8 @@ type VikunjaProjectResourceAdapter struct {
 	isCollection bool
 
 	// Rendered once per request: a multistatus response asks for it per requested property.
-	content *string
+	content  *string
+	resource caldav.Resource
 }
 
 // IsCollection checks if the resoure in the adapter is a collection
@@ -1131,7 +877,8 @@ func (vlra *VikunjaProjectResourceAdapter) IsCalendar() bool {
 func (vlra *VikunjaProjectResourceAdapter) CalculateEtag() string {
 
 	if vlra.task != nil {
-		return `"` + strconv.FormatInt(vlra.task.ID, 10) + `-` + strconv.FormatInt(vlra.task.Updated.Unix(), 10) + `"`
+		vlra.GetContent()
+		return vlra.resource.ETag()
 	}
 
 	if vlra.project == nil {
@@ -1165,13 +912,16 @@ func (vlra *VikunjaProjectResourceAdapter) GetContent() string {
 }
 
 func (vlra *VikunjaProjectResourceAdapter) renderContent() string {
+	if vlra.task != nil {
+		project := vlra.project
+		if project == nil {
+			project = &models.ProjectWithTasksAndBuckets{}
+		}
+		vlra.resource = caldav.DeriveResource(project, &models.TaskWithComments{Task: *vlra.task})
+		return vlra.resource.Content()
+	}
 	if vlra.project != nil && vlra.projectTasks != nil {
 		return caldav.GetCaldavTodosForTasks(vlra.project, vlra.projectTasks)
-	}
-
-	if vlra.task != nil {
-		project := models.ProjectWithTasksAndBuckets{Tasks: []*models.TaskWithComments{{Task: *vlra.task}}}
-		return caldav.GetCaldavTodosForTasks(&project, project.Tasks)
 	}
 
 	return ""
@@ -1195,7 +945,7 @@ func (vlra *VikunjaProjectResourceAdapter) GetModTime() time.Time {
 	return time.Time{}
 }
 
-func (vcls *VikunjaCaldavProjectStorage) getProjectRessource(isCollection bool) (rr VikunjaProjectResourceAdapter, err error) {
+func (vcls *VikunjaCaldavProjectStorage) getProjectRessource() (rr VikunjaProjectResourceAdapter, err error) {
 	s := db.NewSession()
 	defer s.Close()
 
@@ -1241,6 +991,16 @@ func (vcls *VikunjaCaldavProjectStorage) getProjectRessource(isCollection bool) 
 		vcls.project.Tasks = projectTasks
 	}
 
+	slices.SortFunc(projectTasks, func(a, b *models.TaskWithComments) int {
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
+	})
+	vcls.project.Tasks = projectTasks
 	if err := s.Commit(); err != nil {
 		return rr, err
 	}
@@ -1248,13 +1008,14 @@ func (vcls *VikunjaCaldavProjectStorage) getProjectRessource(isCollection bool) 
 	rr = VikunjaProjectResourceAdapter{
 		project:      vcls.project,
 		projectTasks: projectTasks,
-		isCollection: isCollection,
+		isCollection: true,
 	}
 
 	return
 }
 
 func addTaskResource(collectionProjectID int64, task *models.Task, rr *VikunjaProjectResourceAdapter, resources *[]data.Resource) {
+	rr.GetContent()
 	taskResourceInstance := data.NewResource(taskURL(collectionProjectID, task), rr)
 	taskResourceInstance.Name = task.Title
 	*resources = append(*resources, taskResourceInstance)

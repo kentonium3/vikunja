@@ -19,6 +19,7 @@ package caldav
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -196,6 +197,7 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 		for _, label := range t.Labels {
 			categories = append(categories, label.Title)
 		}
+		slices.Sort(categories)
 		var alarms []Alarm
 		for _, reminder := range t.Reminders {
 			alarms = append(alarms, Alarm{
@@ -204,6 +206,7 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 				RelativeTo: reminder.RelativeTo,
 			})
 		}
+		alarms = canonicalAlarms(alarms, t.Title)
 
 		var relations []Relation
 		for reltype, tasks := range t.RelatedTasks {
@@ -214,6 +217,7 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 				})
 			}
 		}
+		relations = canonicalRelations(relations)
 
 		caldavtodos = append(caldavtodos, &Todo{
 			Timestamp:   t.Updated,
@@ -223,18 +227,17 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 			Done:        t.Done,
 			Completed:   t.DoneAt,
 			// Organizer:     &t.CreatedBy, // Disabled until we figure out how this works
-			Categories:  categories,
-			Priority:    t.Priority,
-			Start:       t.StartDate,
-			End:         t.EndDate,
-			Created:     t.Created,
-			Updated:     t.Updated,
-			DueDate:     t.DueDate,
-			Duration:    duration,
-			RepeatAfter: t.RepeatAfter,
-			RepeatMode:  t.RepeatMode,
-			Alarms:      alarms,
-			Relations:   relations,
+			Categories: categories,
+			Priority:   t.Priority,
+			Start:      t.StartDate,
+			End:        t.EndDate,
+			Created:    t.Created,
+			Updated:    t.Updated,
+			DueDate:    t.DueDate,
+			Duration:   duration,
+			Repeats:    t.Repeats,
+			Alarms:     alarms,
+			Relations:  relations,
 		})
 	}
 
@@ -279,6 +282,7 @@ type ParsedVTODOProperties struct {
 	StartDate   bool
 	EndDate     bool
 	Color       bool
+	Repeats     bool
 }
 
 // ParseTaskFromVTODO parses a VTODO into a Task. Partial updates must overlay only
@@ -405,6 +409,18 @@ func ParseTaskFromVTODO(content string) (vTask *models.Task, props ParsedVTODOPr
 		titleValue = summary.Value
 	}
 
+	// Parse RRULE for recurring tasks, normalizing it so a malformed value from a
+	// client is dropped (with a log line) rather than stored or later failing the
+	// whole task on validation.
+	var repeats string
+	if rruleProp, ok := task["RRULE"]; ok {
+		if normalized, valid := models.NormalizeRRule(rruleProp.Value); valid {
+			repeats = normalized
+		} else {
+			log.Debugf("[CalDAV] Ignoring unparseable RRULE %q on imported task %q", rruleProp.Value, uidValue)
+		}
+	}
+
 	dtStartProp, hasDTStart := task["DTSTART"]
 	startDate := caldavTimeToTimestamp(dtStartProp)
 
@@ -441,16 +457,24 @@ func ParseTaskFromVTODO(content string) (vTask *models.Task, props ParsedVTODOPr
 		EndDate:     endDate,
 		DoneAt:      caldavTimeToTimestamp(task["COMPLETED"]),
 		HexColor:    hexColor,
+		Repeats:     repeats,
 	}
 
 	for _, c := range relations {
-		var relTypeStr string
-		if _, ok := c.ICalParameters["RELTYPE"]; ok {
-			if len(c.ICalParameters["RELTYPE"]) != 1 {
-				continue
+		// RFC 5545: RELTYPE defaults to PARENT; parameter names and values are case-insensitive.
+		var relTypes []string
+		for key, values := range c.ICalParameters {
+			if strings.EqualFold(key, "RELTYPE") {
+				relTypes = append(relTypes, values...)
 			}
+		}
+		if len(relTypes) > 1 {
+			continue
+		}
 
-			relTypeStr = c.ICalParameters["RELTYPE"][0]
+		relTypeStr := "PARENT"
+		if len(relTypes) == 1 {
+			relTypeStr = strings.ToUpper(relTypes[0])
 		}
 
 		var relationKind models.RelationKind
@@ -460,7 +484,8 @@ func ParseTaskFromVTODO(content string) (vTask *models.Task, props ParsedVTODOPr
 		case "CHILD":
 			relationKind = models.RelationKindSubtask
 		default:
-			relationKind = models.RelationKindParenttask
+			log.Debugf("[CALDAV] Skipping unsupported RELTYPE %q", relTypeStr)
+			continue
 		}
 
 		if vTask.RelatedTasks == nil {
@@ -498,6 +523,8 @@ func ParseTaskFromVTODO(content string) (vTask *models.Task, props ParsedVTODOPr
 		StartDate:   parsedDateProperty(dtStartProp, hasDTStart, startDate),
 		EndDate:     hasEndDate,
 		Color:       hasColor && (color == "" || hexColor != ""),
+		// A missing or unusable RRULE keeps the stored recurrence; only a valid one replaces it.
+		Repeats: repeats != "",
 	}
 
 	return vTask, props, nil

@@ -4,14 +4,12 @@ import type {DefaultProjectViewKind} from '@/constants/projectView'
 import type {Priority} from '@/constants/priorities'
 import type {DateDisplay} from '@/constants/dateDisplay'
 import type {TimeFormat} from '@/constants/timeFormat'
-import type {IRelationKind} from '@/types/IRelationKind'
 import type {TaskReminder, UserGeneralSettings} from '@/client/generated'
 import {PrefixMode} from '@/modules/quickAddMagic'
 import {DEFAULT_PROJECT_VIEW_SETTINGS} from '@/constants/projectView'
 import {PRIORITIES} from '@/constants/priorities'
 import {DATE_DISPLAY} from '@/constants/dateDisplay'
 import {TIME_FORMAT} from '@/constants/timeFormat'
-import {RELATION_KIND} from '@/types/IRelationKind'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
 
 export interface FrontendSettings {
@@ -24,7 +22,8 @@ export interface FrontendSettings {
 	minimum_priority?: Priority
 	date_display: DateDisplay
 	time_format: TimeFormat
-	default_task_relation_type: IRelationKind
+	// Persisted preferences may include historic or future kinds.
+	default_task_relation_type: string
 	background_brightness: number | null
 	always_show_bucket_task_count: boolean
 	show_kanban_card_updated: boolean
@@ -84,7 +83,7 @@ export function defaultFrontendSettings(): FrontendSettings {
 		minimum_priority: PRIORITIES.MEDIUM,
 		date_display: DATE_DISPLAY.RELATIVE,
 		time_format: TIME_FORMAT.HOURS_24,
-		default_task_relation_type: RELATION_KIND.RELATED,
+		default_task_relation_type: 'related',
 		background_brightness: null,
 		always_show_bucket_task_count: false,
 		show_kanban_card_updated: false,

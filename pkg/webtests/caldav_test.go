@@ -30,6 +30,7 @@ import (
 	"code.vikunja.io/api/pkg/routes/caldav"
 
 	ics "github.com/arran4/golang-ical"
+	"github.com/kentonium3/rrule-go"
 	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -520,6 +521,12 @@ END:VTODO`
 			"other_task_id": childTask.ID,
 			"relation_kind": models.RelationKindSubtask,
 		}, false)
+		// Preservation controls above pin CalDAV reconciliation and stored directions;
+		// the same tasks must also have the new grouped v2 representation.
+		token := humaTokenFor(t, &testuser15)
+		assertWriterV2Relation(t, e, token, parentTask.ID, childTask.ID, "hierarchy", "subtask", "child")
+		assertWriterV2Relation(t, e, token, childTask.ID, parentTask.ID, "hierarchy", "parenttask", "parent")
+
 	})
 
 	t.Run("Parent re-sync without RELATED-TO preserves child relations", func(t *testing.T) {
@@ -700,6 +707,127 @@ END:VTODO`
 			"other_task_id": child2Task.ID,
 			"relation_kind": models.RelationKindSubtask,
 		}, false)
+	})
+
+	putVTODO := func(t *testing.T, e *echo.Echo, uid, relatedLines string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := vtodoHeader + fmt.Sprintf(`BEGIN:VTODO
+UID:%s
+DTSTAMP:20230301T073337Z
+SUMMARY:RELTYPE task %s
+CREATED:20230301T073337Z
+LAST-MODIFIED:20230301T073337Z
+%s
+END:VTODO`, uid, uid, relatedLines) + vtodoFooter
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, body, nil, map[string]string{"project": "36", "task": uid})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusCreated, rec.Result().StatusCode)
+		return rec
+	}
+	taskByUID := func(t *testing.T, uid string) *models.Task {
+		t.Helper()
+		s := db.NewSession()
+		tasks, err := models.GetTasksByUIDs(s, []string{uid}, &testuser15)
+		s.Close() // Release the SQLite connection before a subsequent PUT.
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		return tasks[0]
+	}
+
+	assertParent := func(t *testing.T, child, parent *models.Task) {
+		t.Helper()
+		db.AssertExists(t, "task_relations", map[string]interface{}{
+			"task_id": child.ID, "other_task_id": parent.ID,
+			"relation_kind": models.RelationKindParenttask,
+		}, false)
+		db.AssertExists(t, "task_relations", map[string]interface{}{
+			"task_id": parent.ID, "other_task_id": child.ID,
+			"relation_kind": models.RelationKindSubtask,
+		}, false)
+	}
+
+	t.Run("Fresh SIBLING import stores no relations", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		putVTODO(t, e, "uid_reltype_fresh_b", "")
+		putVTODO(t, e, "uid_reltype_fresh_a", `RELATED-TO;RELTYPE=SIBLING:uid_reltype_fresh_b`)
+		taskA := taskByUID(t, "uid_reltype_fresh_a")
+
+		db.AssertMissing(t, "task_relations", map[string]interface{}{"task_id": taskA.ID})
+		db.AssertMissing(t, "task_relations", map[string]interface{}{"other_task_id": taskA.ID})
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid_reltype_fresh_a"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Result().StatusCode)
+		assert.Contains(t, rec.Body.String(), "UID:uid_reltype_fresh_a")
+		assert.NotContains(t, rec.Body.String(), "RELATED-TO")
+	})
+
+	t.Run("SIBLING-only re-sync preserves existing parent", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		putVTODO(t, e, "uid_reltype_only_b", "")
+		putVTODO(t, e, "uid_reltype_only_a", `RELATED-TO;RELTYPE=PARENT:uid_reltype_only_b`)
+		taskB := taskByUID(t, "uid_reltype_only_b")
+		taskA := taskByUID(t, "uid_reltype_only_a")
+
+		// Pin both seed rows before exercising the update.
+		assertParent(t, taskA, taskB)
+
+		putVTODO(t, e, "uid_reltype_only_a", `RELATED-TO;RELTYPE=SIBLING:uid_reltype_only_b`)
+		assertParent(t, taskA, taskB)
+		countSession := db.NewSession()
+		parentCount, err := countSession.Where("task_id = ? AND relation_kind = ?", taskA.ID, models.RelationKindParenttask).Count(&models.TaskRelation{})
+		countSession.Close()
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, parentCount)
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid_reltype_only_a"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Result().StatusCode)
+		assert.Contains(t, rec.Body.String(), "UID:uid_reltype_only_a")
+		assert.Contains(t, rec.Body.String(), "RELATED-TO;RELTYPE=PARENT:uid_reltype_only_b")
+		assert.NotContains(t, rec.Body.String(), "RELTYPE=SIBLING")
+	})
+
+	t.Run("Mixed SIBLING and PARENT re-sync replaces existing parent", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		putVTODO(t, e, "uid_reltype_mixed_b", "")
+		putVTODO(t, e, "uid_reltype_mixed_c", "")
+		putVTODO(t, e, "uid_reltype_mixed_a", `RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_b`)
+		taskB := taskByUID(t, "uid_reltype_mixed_b")
+		taskC := taskByUID(t, "uid_reltype_mixed_c")
+		taskA := taskByUID(t, "uid_reltype_mixed_a")
+
+		// Pin both seed rows before exercising the update.
+		assertParent(t, taskA, taskB)
+
+		putVTODO(t, e, "uid_reltype_mixed_a", `RELATED-TO;RELTYPE=SIBLING:uid_reltype_mixed_b
+RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_c`)
+
+		assertParent(t, taskA, taskC)
+		countSession := db.NewSession()
+		parentCount, err := countSession.Where("task_id = ? AND relation_kind = ?", taskA.ID, models.RelationKindParenttask).Count(&models.TaskRelation{})
+		countSession.Close()
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, parentCount)
+		db.AssertMissing(t, "task_relations", map[string]interface{}{
+			"task_id":       taskA.ID,
+			"other_task_id": taskB.ID,
+		})
+		db.AssertMissing(t, "task_relations", map[string]interface{}{
+			"task_id":       taskB.ID,
+			"other_task_id": taskA.ID,
+		})
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid_reltype_mixed_a"})
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Result().StatusCode)
+		assert.Contains(t, rec.Body.String(), "UID:uid_reltype_mixed_a")
+		assert.Contains(t, rec.Body.String(), "RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_c")
+		assert.NotContains(t, rec.Body.String(), "RELTYPE=SIBLING")
+		assert.NotContains(t, rec.Body.String(), "RELATED-TO;RELTYPE=PARENT:uid_reltype_mixed_b")
 	})
 
 	t.Run("Delete Subtask", func(t *testing.T) {
@@ -1610,11 +1738,11 @@ END:VTODO` + vtodoFooter
 		assert.True(t, task.DueDate.Equal(time.Date(2023, 3, 5, 15, 0, 0, 0, time.UTC)), "got %s", task.DueDate)
 	})
 
-	t.Run("PUT preserves repeat_after not present in VTODO", func(t *testing.T) {
+	t.Run("PUT preserves the recurrence when the VTODO has no RRULE", func(t *testing.T) {
 		e, _ := setupTestEnv()
 
 		s := db.NewSession()
-		_, err := s.ID(int64(40)).Cols("repeat_after").Update(&models.Task{RepeatAfter: 86400})
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
 		require.NoError(t, err)
 		require.NoError(t, s.Commit())
 		s.Close()
@@ -1631,7 +1759,209 @@ END:VTODO` + vtodoFooter
 
 		task := getTask(t, "uid-caldav-test")
 		assert.Equal(t, "Just a title change", task.Title)
-		assert.Equal(t, int64(86400), task.RepeatAfter, "repeat_after must survive a PUT that doesn't carry RRULE")
+		assert.Equal(t, "FREQ=DAILY;INTERVAL=1", task.Repeats, "the recurrence must survive a PUT that doesn't carry RRULE")
+	})
+
+	t.Run("PUT without RRULE keeps a stored rule the structured repeat can't express", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		s := db.NewSession()
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=YEARLY;BYEASTER=0"})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+		s.Close()
+
+		const vtodo = vtodoHeader + `BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Just a title change
+END:VTODO` + vtodoFooter
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, vtodo, nil, map[string]string{"project": "36", "task": "uid-caldav-test"})
+		require.NoError(t, err)
+		assert.Equal(t, 201, rec.Result().StatusCode)
+
+		task := getTask(t, "uid-caldav-test")
+		assert.Equal(t, "FREQ=YEARLY;BYEASTER=0", task.Repeats, "the stored rule is authoritative, not its lossy structured form")
+	})
+
+	// The stale-COUNT echo over CalDAV: a client sends the RRULE as it last synced it, so after a
+	// completion elsewhere it carries the old, higher COUNT.
+	// countAfterWebCompletion stores COUNT=3 on task 40 (due in the future), completes it through
+	// the API so the server decrements it to 2, and returns the stored rule.
+	countAfterWebCompletion := func(t *testing.T, e *echo.Echo) string {
+		t.Helper()
+		s := db.NewSession()
+		_, err := s.ID(int64(40)).Cols("repeats", "due_date", "done").
+			Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1;COUNT=3", DueDate: time.Date(2030, 1, 10, 12, 0, 0, 0, time.UTC)})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+		s.Close()
+
+		rec := humaRequest(t, e, http.MethodPatch, "/api/v2/tasks/40", `{"done":true}`, humaTokenFor(t, &testuser15), "application/merge-patch+json")
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		stored := getTask(t, "uid-caldav-test")
+		require.Contains(t, stored.Repeats, "COUNT=2", "completing the task decrements COUNT")
+		require.False(t, stored.Done)
+		return stored.Repeats
+	}
+	putWithRRule := func(t *testing.T, e *echo.Echo, extra string) {
+		t.Helper()
+		vtodo := vtodoHeader + `BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Renamed by a CalDAV client
+` + extra + `
+END:VTODO` + vtodoFooter
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, vtodo, nil, map[string]string{"project": "36", "task": "uid-caldav-test"})
+		require.NoError(t, err)
+		require.Equal(t, 201, rec.Result().StatusCode, rec.Body.String())
+	}
+
+	t.Run("PUT with the COUNT synced before a completion keeps the decremented COUNT", func(t *testing.T) {
+		e, _ := setupTestEnv()
+		afterCompletion := countAfterWebCompletion(t, e)
+
+		putWithRRule(t, e, "RRULE:FREQ=DAILY;INTERVAL=1;COUNT=3")
+
+		task := getTask(t, "uid-caldav-test")
+		assert.Equal(t, "Renamed by a CalDAV client", task.Title)
+		assert.Equal(t, afterCompletion, task.Repeats)
+	})
+
+	t.Run("PUT with a lower COUNT saves it", func(t *testing.T) {
+		e, _ := setupTestEnv()
+		countAfterWebCompletion(t, e)
+
+		putWithRRule(t, e, "RRULE:FREQ=DAILY;INTERVAL=1;COUNT=1")
+
+		assert.Equal(t, "FREQ=DAILY;INTERVAL=1;COUNT=1", getTask(t, "uid-caldav-test").Repeats)
+	})
+
+	t.Run("PUT with a changed FREQ and the old COUNT saves it", func(t *testing.T) {
+		e, _ := setupTestEnv()
+		countAfterWebCompletion(t, e)
+
+		putWithRRule(t, e, "RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=3")
+
+		assert.Equal(t, "FREQ=WEEKLY;INTERVAL=1;COUNT=3", getTask(t, "uid-caldav-test").Repeats)
+	})
+
+	t.Run("a CalDAV completion carrying the stale COUNT decrements the stored one", func(t *testing.T) {
+		e, _ := setupTestEnv()
+		countAfterWebCompletion(t, e)
+
+		putWithRRule(t, e, "STATUS:COMPLETED\nRRULE:FREQ=DAILY;INTERVAL=1;COUNT=3")
+
+		task := getTask(t, "uid-caldav-test")
+		assert.False(t, task.Done, "the task reopens for its next occurrence")
+		assert.Contains(t, task.Repeats, "COUNT=1", "decremented from the stored COUNT=2, not from the stale 3")
+		assert.Equal(t, time.Date(2030, 1, 12, 12, 0, 0, 0, time.UTC), task.DueDate.UTC())
+	})
+
+	t.Run("PUT with a changed RRULE updates the recurrence", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		s := db.NewSession()
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+		s.Close()
+
+		const vtodo = vtodoHeader + `BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Title Caldav Test
+RRULE:FREQ=WEEKLY;INTERVAL=1
+END:VTODO` + vtodoFooter
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, vtodo, nil, map[string]string{"project": "36", "task": "uid-caldav-test"})
+		require.NoError(t, err)
+		assert.Equal(t, 201, rec.Result().StatusCode)
+
+		task := getTask(t, "uid-caldav-test")
+		assert.Equal(t, "FREQ=WEEKLY;INTERVAL=1", task.Repeats, "an RRULE sent by the client must replace the stored recurrence")
+	})
+
+	t.Run("PUT with a new RRULE replaces a read-only stored rule", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		s := db.NewSession()
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=YEARLY;BYEASTER=0"})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+		s.Close()
+
+		const vtodo = vtodoHeader + `BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Title Caldav Test
+RRULE:FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=15
+END:VTODO` + vtodoFooter
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, vtodo, nil, map[string]string{"project": "36", "task": "uid-caldav-test"})
+		require.NoError(t, err)
+		assert.Equal(t, 201, rec.Result().StatusCode)
+
+		task := getTask(t, "uid-caldav-test")
+		assert.Equal(t, "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=15", task.Repeats, "CalDAV is the way to replace a rule the API can't edit")
+	})
+
+	t.Run("export writes a stored rule normalised and semantically equal", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		const stored = "FREQ=MONTHLY;BYMONTHDAY=01"
+		s := db.NewSession()
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: stored})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+		s.Close()
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodGet, caldav.TaskHandler, &testuser15, ``, nil, map[string]string{"project": "36", "task": "uid-caldav-test"})
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, rec.Result().StatusCode)
+
+		var exported string
+		for _, line := range strings.Split(rec.Body.String(), "\n") {
+			if rest, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "RRULE:"); ok {
+				exported = rest
+			}
+		}
+		require.NotEmpty(t, exported, "the VTODO must carry the stored rule")
+		assert.NotContains(t, exported, "BYMONTHDAY=01", "export emits the normalised form")
+
+		want, err := rrule.StrToROption(stored)
+		require.NoError(t, err)
+		got, err := rrule.StrToROption(exported)
+		require.NoError(t, err)
+		assert.Equal(t, want.Freq, got.Freq)
+		assert.Equal(t, want.Bymonthday, got.Bymonthday)
+		assert.Equal(t, max(want.Interval, 1), max(got.Interval, 1))
+	})
+
+	t.Run("PUT without RRULE keeps a policy-rejected stored rule and succeeds", func(t *testing.T) {
+		e, _ := setupTestEnv()
+
+		const stored = "FREQ=HOURLY;INTERVAL=1;BYHOUR=9"
+		s := db.NewSession()
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: stored})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+		s.Close()
+
+		const vtodo = vtodoHeader + `BEGIN:VTODO
+UID:uid-caldav-test
+DTSTAMP:20230301T073337Z
+SUMMARY:Only the summary changed
+END:VTODO` + vtodoFooter
+
+		rec, err := newCaldavTestRequestWithUser(t, e, http.MethodPut, caldav.TaskHandler, &testuser15, vtodo, nil, map[string]string{"project": "36", "task": "uid-caldav-test"})
+		require.NoError(t, err)
+		assert.Equal(t, 201, rec.Result().StatusCode)
+
+		task := getTask(t, "uid-caldav-test")
+		assert.Equal(t, "Only the summary changed", task.Title)
+		assert.Equal(t, stored, task.Repeats, "an update that doesn't carry RRULE never fails on, or changes, the stored rule")
 	})
 
 	t.Run("PUT preserves percent_done not present in VTODO", func(t *testing.T) {
@@ -1822,7 +2152,7 @@ END:VTODO` + vtodoFooter
 		e, _ := setupTestEnv()
 
 		s := db.NewSession()
-		_, err := s.ID(int64(40)).Cols("repeat_after").Update(&models.Task{RepeatAfter: 86400})
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
 		require.NoError(t, err)
 		require.NoError(t, s.Commit())
 		s.Close()
@@ -1844,7 +2174,7 @@ END:VTODO` + vtodoFooter
 
 		after := getTask(t, "uid-caldav-test")
 		assert.False(t, after.Done, "a repeating task reopens instead of staying done")
-		assert.Equal(t, int64(86400), after.RepeatAfter, "recurrence must survive completion via CalDAV")
+		assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats, "recurrence must survive completion via CalDAV")
 		assert.True(t, after.DueDate.After(before.DueDate), "due date must be rescheduled")
 	})
 
@@ -1852,7 +2182,7 @@ END:VTODO` + vtodoFooter
 		e, _ := setupTestEnv()
 
 		s := db.NewSession()
-		_, err := s.ID(int64(40)).Cols("repeat_after").Update(&models.Task{RepeatAfter: 86400})
+		_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
 		require.NoError(t, err)
 		require.NoError(t, s.Commit())
 		s.Close()
@@ -1874,7 +2204,7 @@ END:VTODO` + vtodoFooter
 
 		after := getTask(t, "uid-caldav-test")
 		assert.False(t, after.Done, "a repeating task reopens instead of staying done")
-		assert.Equal(t, int64(86400), after.RepeatAfter, "recurrence must survive completion via CalDAV")
+		assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats, "recurrence must survive completion via CalDAV")
 		assert.True(t, after.DueDate.After(before.DueDate),
 			"due date must be rescheduled even when the VTODO carries no DUE, got %s, was %s", after.DueDate, before.DueDate)
 	})
