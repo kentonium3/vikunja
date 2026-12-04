@@ -17,7 +17,6 @@
 package caldav
 
 import (
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	ics "github.com/arran4/golang-ical"
+	"github.com/stretchr/testify/assert"
 	"gopkg.in/d4l3k/messagediff.v1"
 )
 
@@ -47,7 +47,6 @@ func TestParseTaskFromVTODO(t *testing.T) {
 		name      string
 		args      args
 		wantVTask *models.Task
-		wantProps ParsedVTODOProperties
 		wantErr   bool
 	}{
 		{
@@ -72,7 +71,6 @@ END:VCALENDAR`,
 				Description: "Lorem Ipsum",
 				Updated:     time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true},
 		},
 		{
 			name: "With priority",
@@ -98,7 +96,6 @@ END:VCALENDAR`,
 				Priority:    1,
 				Updated:     time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true, Priority: true},
 		},
 		{
 			name: "With categories",
@@ -131,7 +128,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true},
 		},
 		{
 			name: "With multiple CATEGORIES properties",
@@ -158,7 +154,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true},
 		},
 		{
 			name: "With multiple CATEGORIES properties including empty line",
@@ -186,7 +181,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true},
 		},
 		{
 			name: "With trimmed category values",
@@ -212,10 +206,9 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true},
 		},
 		{
-			name: "With empty categories (explicit clear, not omission)",
+			name: "With empty categories",
 			args: args{content: `BEGIN:VCALENDAR
 VERSION:2.0
 X-PUBLISHED-TTL:PT4H
@@ -235,7 +228,6 @@ END:VCALENDAR`,
 				Labels:  []*models.Label{},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true},
 		},
 		{
 			name: "With alarm (time trigger)",
@@ -267,7 +259,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true},
 		},
 		{
 			name: "With alarm (relative trigger)",
@@ -336,7 +327,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true, DueDate: true, StartDate: true},
 		},
 		{
 			name: "With DTEND",
@@ -361,7 +351,6 @@ END:VCALENDAR`,
 				EndDate:   time.Date(2023, 3, 1, 17, 0, 0, 0, config.GetTimeZone()),
 				Updated:   time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, StartDate: true, EndDate: true},
 		},
 		{
 			name: "With alarm (RELATED=END, DUE and DTEND both present)",
@@ -398,7 +387,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, StartDate: true, EndDate: true, DueDate: true},
 		},
 		{
 			name: "With alarm (RELATED=END, DTEND but no DUE)",
@@ -433,7 +421,6 @@ END:VCALENDAR`,
 				},
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, StartDate: true, EndDate: true},
 		},
 		{
 			name: "With DTSTART+DURATION (RFC 5545 duration, not Go's time.ParseDuration)",
@@ -458,10 +445,9 @@ END:VCALENDAR`,
 				EndDate:   time.Date(2023, 2, 28, 17, 0, 0, 0, config.GetTimeZone()).Add(120 * time.Hour),
 				Updated:   time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, StartDate: true, EndDate: true},
 		},
 		{
-			name: "With DTSTART+DURATION:PT0S (zero duration must not overwrite end_date)",
+			name: "With DTSTART+DURATION:PT0S (zero duration yields no end date)",
 			args: args{content: `BEGIN:VCALENDAR
 VERSION:2.0
 X-PUBLISHED-TTL:PT4H
@@ -482,10 +468,9 @@ END:VCALENDAR`,
 				StartDate: time.Date(2023, 2, 28, 17, 0, 0, 0, config.GetTimeZone()),
 				Updated:   time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, StartDate: true},
 		},
 		{
-			name: "With unparseable DTEND (must not wipe end_date)",
+			name: "With unparseable DTEND (yields no end date)",
 			args: args{content: `BEGIN:VCALENDAR
 VERSION:2.0
 X-PUBLISHED-TTL:PT4H
@@ -506,7 +491,6 @@ END:VCALENDAR`,
 				StartDate: time.Date(2023, 2, 28, 17, 0, 0, 0, config.GetTimeZone()),
 				Updated:   time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, StartDate: true},
 		},
 		{
 			name: "With parent",
@@ -538,7 +522,6 @@ END:VCALENDAR`,
 					},
 				},
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true},
 		},
 		{
 			name: "With subtask",
@@ -570,7 +553,6 @@ END:VCALENDAR`,
 					},
 				},
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Description: true},
 		},
 		{
 			name: "With COMPLETED but no STATUS (RFC 5545: COMPLETED alone marks done)",
@@ -594,7 +576,6 @@ END:VCALENDAR`,
 				DoneAt:  time.Date(2023, 3, 1, 15, 0, 0, 0, config.GetTimeZone()),
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Done: true},
 		},
 		{
 			name: "With STATUS:NEEDS-ACTION and COMPLETED (STATUS wins over COMPLETED)",
@@ -619,7 +600,6 @@ END:VCALENDAR`,
 				DoneAt:  time.Date(2023, 3, 1, 15, 0, 0, 0, config.GetTimeZone()),
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Done: true},
 		},
 		{
 			name: "example task from tasks.org app",
@@ -690,7 +670,6 @@ END:VCALENDAR`,
 					},
 				},
 			},
-			wantProps: ParsedVTODOProperties{Title: true, Priority: true, DueDate: true, StartDate: true},
 		},
 		{
 			name: "with apple hex color",
@@ -707,7 +686,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "affffe",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with apple css color",
@@ -724,7 +702,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "7b68ee",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with outlook hex color",
@@ -741,7 +718,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "affffe",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with outlook css color",
@@ -758,7 +734,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "7b68ee",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with funambol hex color",
@@ -775,7 +750,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "affffe",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with funambol css color",
@@ -792,7 +766,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "7b68ee",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with hex color",
@@ -809,7 +782,6 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "affffe",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
 			name: "with css color",
@@ -826,10 +798,9 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "7b68ee",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
-			name: "with empty color clears it",
+			name: "with empty color",
 			args: args{content: `BEGIN:VCALENDAR
 VERSION:2.0
 X-PUBLISHED-TTL:PT4H
@@ -843,10 +814,9 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "",
 			},
-			wantProps: ParsedVTODOProperties{Color: true},
 		},
 		{
-			name: "with unrecognized color name (must not wipe hex_color)",
+			name: "with unrecognized color name (yields no color)",
 			args: args{content: `BEGIN:VCALENDAR
 VERSION:2.0
 X-PUBLISHED-TTL:PT4H
@@ -860,10 +830,9 @@ END:VCALENDAR`,
 			wantVTask: &models.Task{
 				HexColor: "",
 			},
-			wantProps: ParsedVTODOProperties{},
 		},
 		{
-			name: "With unparseable DUE (must not wipe due_date)",
+			name: "With unparseable DUE (yields no due date)",
 			args: args{content: `BEGIN:VCALENDAR
 VERSION:2.0
 X-PUBLISHED-TTL:PT4H
@@ -882,141 +851,21 @@ END:VCALENDAR`,
 				UID:     "randomuid",
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
-			wantProps: ParsedVTODOProperties{Title: true},
-		},
-		{
-			name: "with RRULE",
-			args: args{content: `BEGIN:VCALENDAR
-VERSION:2.0
-X-PUBLISHED-TTL:PT4H
-X-WR-CALNAME:test
-PRODID:-//RandomProdID which is not random//EN
-BEGIN:VTODO
-UID:randomuid
-DTSTAMP:20181201T011204
-SUMMARY:Recurring Task
-RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR
-END:VTODO
-END:VCALENDAR`,
-			},
-			wantVTask: &models.Task{
-				Title:   "Recurring Task",
-				UID:     "randomuid",
-				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
-				Repeats: "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR",
-			},
-			wantProps: ParsedVTODOProperties{Title: true, Repeats: true},
-		},
-		{
-			// A parseable but policy-rejected rule must drop only the recurrence,
-			// not fail the whole task sync.
-			name: "with policy-rejected RRULE",
-			args: args{content: `BEGIN:VCALENDAR
-VERSION:2.0
-X-PUBLISHED-TTL:PT4H
-X-WR-CALNAME:test
-PRODID:-//RandomProdID which is not random//EN
-BEGIN:VTODO
-UID:randomuid
-DTSTAMP:20181201T011204
-SUMMARY:Recurring Task
-RRULE:FREQ=HOURLY;BYHOUR=9
-END:VTODO
-END:VCALENDAR`,
-			},
-			wantVTask: &models.Task{
-				Title:   "Recurring Task",
-				UID:     "randomuid",
-				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
-			},
-			wantProps: ParsedVTODOProperties{Title: true},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, gotProps, err := ParseTaskFromVTODO(tt.args.content)
+			got, err := ParseTaskFromVTODO(tt.args.content)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("ParseTaskFromVTODO() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if diff, equal := messagediff.PrettyDiff(got, tt.wantVTask); !equal {
-				t.Errorf("ParseTaskFromVTODO()\n gotVTask = %v\n want %v\n diff = %s", got, tt.wantVTask, diff)
+			var gotTask *models.Task
+			if got != nil {
+				gotTask = got.Task
 			}
-			if diff, equal := messagediff.PrettyDiff(gotProps, tt.wantProps); !equal {
-				t.Errorf("ParseTaskFromVTODO()\n gotProps = %v\n want %v\n diff = %s", gotProps, tt.wantProps, diff)
-			}
-		})
-	}
-}
-
-func TestParseTaskFromVTODO_RelType(t *testing.T) {
-	const calendar = `BEGIN:VCALENDAR
-VERSION:2.0
-X-PUBLISHED-TTL:PT4H
-X-WR-CALNAME:test
-PRODID:-//RandomProdID which is not random//EN
-BEGIN:VTODO
-UID:randomuid
-DTSTAMP:20181201T011204
-SUMMARY:SubTask #1
-DESCRIPTION:Lorem Ipsum
-LAST-MODIFIED:00010101T000000
-%s
-END:VTODO
-END:VCALENDAR`
-	parent := map[models.RelationKind][]*models.Task{models.RelationKindParenttask: {{UID: "uid-p"}}}
-	child := map[models.RelationKind][]*models.Task{models.RelationKindSubtask: {{UID: "uid-c"}}}
-	tests := []struct {
-		name, relatedLines string
-		want               map[models.RelationKind][]*models.Task
-	}{
-		{"SIBLING", "RELATED-TO;RELTYPE=SIBLING:uid-b", nil},
-		{"DEPENDS-ON", "RELATED-TO;RELTYPE=DEPENDS-ON:uid-b", nil},
-		{"FINISHTOSTART", "RELATED-TO;RELTYPE=FINISHTOSTART:uid-b", nil},
-		{"NEXT", "RELATED-TO;RELTYPE=NEXT:uid-b", nil},
-		{"X-CUSTOM", "RELATED-TO;RELTYPE=X-CUSTOM:uid-b", nil},
-		{"empty", "RELATED-TO;RELTYPE=:uid-b", nil},
-		{"quoted empty", `RELATED-TO;RELTYPE="":uid-b`, nil},
-		{"untrimmed", "RELATED-TO;RELTYPE= CHILD:uid-b", nil},
-		{"reltype=SIBLING", "RELATED-TO;reltype=SIBLING:uid-b", nil},
-		{"multiple values", "RELATED-TO;RELTYPE=PARENT,CHILD:uid-b", nil},
-		{"differently cased duplicate keys", "RELATED-TO;RELTYPE=PARENT;reltype=CHILD:uid-b", nil},
-		{"RELTYPE=child", "RELATED-TO;RELTYPE=child:uid-c", child},
-		{"reltype=CHILD", "RELATED-TO;reltype=CHILD:uid-c", child},
-		{"Parent", "RELATED-TO;RELTYPE=Parent:uid-p", parent},
-		{"absent", "RELATED-TO:uid-p", parent},
-		{"mixed SIBLING and PARENT", "RELATED-TO;RELTYPE=SIBLING:uid-b\nRELATED-TO;RELTYPE=PARENT:uid-p", parent},
-		{"PARENT", "RELATED-TO;RELTYPE=PARENT:uid-p", parent},
-		{"CHILD", "RELATED-TO;RELTYPE=CHILD:uid-c", child},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, gotProps, err := ParseTaskFromVTODO(fmt.Sprintf(calendar, tt.relatedLines))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if diff, equal := messagediff.PrettyDiff(got.RelatedTasks, models.RelatedTaskMap(tt.want)); !equal {
-				t.Errorf("RelatedTasks mismatch: %s", diff)
-			}
-			// Supported relations must produce the same task regardless of ignored lines.
-			for kind, tasks := range tt.want {
-				for _, task := range tasks {
-					relType := "PARENT"
-					if kind == models.RelationKindSubtask {
-						relType = "CHILD"
-					}
-					relatedLine := fmt.Sprintf("RELATED-TO;RELTYPE=%s:%s", relType, task.UID)
-					wantTask, wantProps, err := ParseTaskFromVTODO(fmt.Sprintf(calendar, relatedLine))
-					if err != nil {
-						t.Fatal(err)
-					}
-					if diff, equal := messagediff.PrettyDiff(got, wantTask); !equal {
-						t.Errorf("Task differs from supported-relation-only VTODO: %s", diff)
-					}
-					if diff, equal := messagediff.PrettyDiff(gotProps, wantProps); !equal {
-						t.Errorf("Properties differ from supported-relation-only VTODO: %s", diff)
-					}
-				}
+			if diff, equal := messagediff.PrettyDiff(gotTask, tt.wantVTask); !equal {
+				t.Errorf("ParseTaskFromVTODO()\n gotVTask = %v\n want %v\n diff = %s", gotTask, tt.wantVTask, diff)
 			}
 		})
 	}
@@ -1356,7 +1205,7 @@ func TestParseTaskFromVTODO_UTCAlarmNonUTCServerTimezone(t *testing.T) {
 	config.ServiceTimeZone.Set("Europe/Berlin")
 	defer config.ServiceTimeZone.Set(orig)
 
-	task, _, err := ParseTaskFromVTODO(`BEGIN:VCALENDAR
+	task, err := ParseTaskFromVTODO(`BEGIN:VCALENDAR
 VERSION:2.0
 PRODID:-//RandomProdID which is not random//EN
 BEGIN:VTODO
@@ -1383,5 +1232,22 @@ END:VCALENDAR`)
 	}
 	if !task.Reminders[0].Reminder.Equal(want) {
 		t.Errorf("Reminder = %v, want %v", task.Reminders[0].Reminder, want)
+	}
+}
+
+func TestParseTaskFromVTODORefusesAnUnqueryableUID(t *testing.T) {
+	tests := map[string]string{
+		"UID with NUL":             "UID:a\x00b\r\n",
+		"UID with invalid UTF-8":   "UID:a\xffb\r\n",
+		"RELATED-TO with NUL":      "UID:valid\r\nRELATED-TO:a\x00b\r\n",
+		"RELATED-TO invalid UTF-8": "UID:valid\r\nRELATED-TO:a\xffb\r\n",
+	}
+	for name, uidLines := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseTaskFromVTODO("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VTODO\r\n" +
+				uidLines +
+				"SUMMARY:Task\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
+			assert.ErrorIs(t, err, errUnqueryableUID)
+		})
 	}
 }

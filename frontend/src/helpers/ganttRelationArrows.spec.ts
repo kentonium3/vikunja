@@ -1,5 +1,4 @@
 import {describe, expect, it} from 'vitest'
-import {relationChoices} from './relationChoices'
 import {buildRelationArrows, type GanttBarPosition} from './ganttRelationArrows'
 import type {Task as ITask} from '@/client/generated'
 import {normalizeTask, type TaskResponse} from '@/client/queries/tasks'
@@ -117,36 +116,3 @@ describe('buildRelationArrows', () => {
 	})
 })
 
-
-// Both stored kinds on the same pair must remain distinct.
-describe('grouped dependency compatibility', () => {
-	it('keeps hard/soft arrows distinct without changing dates, with typed choices as the positive control', () => {
-		const target = makeTask(73)
-		const source = makeTask(19, {
-			start_date: '2026-03-01T00:00:00Z', end_date: '2026-03-07T00:00:00Z',
-			related_tasks: {blocking: [target], precedes: [target]},
-		})
-		source.relations = {
-			hierarchy: [], duplication: [], lineage: [], association: [],
-			dependency: [
-				{other_task_id: 73, relation_kind: 'blocking', role: 'dependant', strength: 'hard'},
-				{other_task_id: 73, relation_kind: 'precedes', role: 'successor', strength: 'soft'},
-			],
-		}
-		const tasks = new Map([[19, source], [73, target]])
-		const dates = [...tasks.values()].map(t => [t.start_date, t.end_date, t.due_date, t.done])
-		const positions = new Map([
-			[19, {x: 10, y: 20, width: 90, rowIndex: 0}],
-			[73, {x: 240, y: 70, width: 60, rowIndex: 1}],
-		])
-		expect(buildRelationArrows(tasks, positions, new Map()).map(a => [a.fromTaskId, a.toTaskId, a.relationKind, a.color]))
-			.toEqual([[19, 73, 'blocking', 'var(--danger)'], [19, 73, 'precedes', 'var(--grey-500)']])
-		expect([...tasks.values()].map(t => [t.start_date, t.end_date, t.due_date, t.done])).toEqual(dates)
-		// Named positive control: the new typed vocabulary agrees on this same pair.
-		for (const reference of source.relations.dependency) {
-			expect(relationChoices[reference.relation_kind as 'blocking' | 'precedes']).toMatchObject({
-				concern: 'dependency', role: reference.role, strength: reference.strength,
-			})
-		}
-	})
-})

@@ -81,7 +81,6 @@ function serverTask(id: number, overrides: Record<string, unknown> = {}) {
 		labels: [{id: 1, title: 'First'}],
 		assignees: [],
 		max_permission: 2,
-		relations: {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []},
 		...overrides,
 	}
 }

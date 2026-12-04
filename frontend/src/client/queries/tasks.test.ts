@@ -1,7 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest'
 import {QueryClient} from '@tanstack/vue-query'
 import {normalizeTask, taskKeys, taskQuery, tasksQuery, allTasksQuery} from './tasks'
-import {bucketHasMore, bucketKeys, bucketsQuery, kanbanKeys, kanbanQuery, TASKS_PER_BUCKET} from './kanban'
+import {bucketHasMore, bucketKeys, bucketsQuery, kanbanKeys, kanbanQuery, nextBucketPage, normalizeBucket, TASKS_PER_BUCKET} from './kanban'
 const sdk = vi.hoisted(() => ({
 	tasksRead: vi.fn(),
 	tasksList: vi.fn(),
@@ -132,7 +132,6 @@ describe('task queries', () => {
 			},
 		})
 		const board = await new QueryClient().fetchQuery(kanbanQuery(-1, 2))
-		expect(board.pages).toEqual({4: 1, 5: 1})
 		expect(board.buckets.map(bucketHasMore)).toEqual([true, false])
 		expect(board.buckets[0].tasks).toEqual([normalizeTask({id: 1})])
 		expect(sdk.projectViewBucketsTasksList).toHaveBeenCalledExactlyOnceWith({
@@ -140,6 +139,13 @@ describe('task queries', () => {
 			query: {per_page: TASKS_PER_BUCKET, expand: ['comment_count', 'is_unread']},
 			signal: expect.any(AbortSignal),
 		})
+	})
+	it('picks the next bucket page from the loaded tasks, which moves can shrink', () => {
+		const bucket = (loaded: number) => normalizeBucket({id: 4, count: 60, tasks: Array.from({length: loaded}, (_, id) => ({id}))})
+		expect(nextBucketPage(bucket(25))).toBe(2)
+		expect(nextBucketPage(bucket(20))).toBe(1)
+		expect(nextBucketPage(bucket(0))).toBe(1)
+		expect(nextBucketPage(bucket(50))).toBe(3)
 	})
 	it('defaults the fields board consumers rely on', async () => {
 		sdk.projectViewBucketsTasksList.mockResolvedValue({data: {items: [{id: 4}]}})
@@ -211,31 +217,5 @@ describe('task queries', () => {
 			path: {project: 1, view: 2},
 			query: {page: 3},
 		}))
-	})
-})
-
-// These structural fixtures describe the additive read contract before SDK regeneration.
-// Writable Task inputs must not acquire the read-only projection fields.
-describe('projected task reads', () => {
-	it('distinguishes absent projections from loaded empty relations and zero/false state', () => {
-		const relations = {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []}
-		const absent = normalizeTask({id: 1})
-		const loaded = normalizeTask({...{id: 1, relations, blocking_count: 0, is_blocked: false}})
-		for (const field of ['relations', 'blocking_count', 'is_blocked']) expect(absent).not.toHaveProperty(field)
-		expect(loaded).toMatchObject({relations, blocking_count: 0, is_blocked: false})
-	})
-
-	it('preserves a loaded detail projection when a later read omits it, and accepts explicit empty state', async () => {
-		const client = new QueryClient()
-		const relations = {hierarchy: [], dependency: [{other_task_id: 2, role: 'prerequisite', strength: 'hard', relation_kind: 'blocked'}], association: [], duplication: [], lineage: []}
-		sdk.tasksRead.mockResolvedValueOnce({data: {id: 1, relations, blocking_count: 3, is_blocked: true}})
-		await client.fetchQuery(taskQuery(1))
-		sdk.tasksRead.mockResolvedValueOnce({data: {id: 1, title: 'new title'}})
-		expect(await client.fetchQuery({...taskQuery(1), staleTime: 0}))
-			.toMatchObject({title: 'new title', relations, blocking_count: 3, is_blocked: true})
-		sdk.tasksRead.mockResolvedValueOnce({data: {id: 1, relations: {...relations, dependency: []}, blocking_count: 0, is_blocked: false}})
-		expect(await client.fetchQuery({...taskQuery(1), staleTime: 0}))
-			.toMatchObject({relations: {dependency: []}, blocking_count: 0, is_blocked: false})
-		client.clear()
 	})
 })

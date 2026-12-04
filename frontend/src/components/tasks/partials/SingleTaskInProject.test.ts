@@ -10,7 +10,6 @@ import {dueDateOf, recurrenceZone} from '@/helpers/rrule'
 import {describeRepeatRule} from '@/helpers/rruleDescribe'
 
 const sdk = vi.hoisted(() => ({
-	tasksRead: vi.fn(async ({path}: {path: {task: number}}) => ({data: {id: path.task, relations: {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []}}})),
 	patchTasksRead: vi.fn(),
 }))
 

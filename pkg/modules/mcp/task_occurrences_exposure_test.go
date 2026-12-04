@@ -42,8 +42,7 @@ func TestExposure_TaskOccurrences(t *testing.T) {
 	apiv2.RegisterTaskOccurrencesRoutes(api)
 	apiv2.EnableAutoPatch(api)
 
-	m, err := New(api, nil)
-	require.NoError(t, err)
+	m := New(api, nil)
 	m.authorize = func(*models.APIToken, string, string) bool { return true }
 	cs := connect(t, func(srv *sdk.Server) { m.addToolsAuthorizedBy(srv, nil) })
 	listed, err := cs.ListTools(context.Background(), nil)

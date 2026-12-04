@@ -93,23 +93,6 @@ describe('task domain helpers', () => {
 			created_by: {id: 8},
 		})
 	})
-	it('preserves relation projections and cached view values while clearing an omitted repeat', () => {
-		const cached = {
-			id: 1,
-			repeat: {freq: 'daily' as const, interval: 1},
-			position: 42,
-			bucket_id: 7,
-			relations: {hierarchy: [], dependency: [], association: [], duplication: [], lineage: []},
-			blocking_count: 2,
-			is_blocked: true,
-		}
-		expect(mergeTask(cached, {id: 1, title: 'updated', position: 0, bucket_id: 0})).toEqual({
-			...cached, title: 'updated', repeat: undefined,
-		})
-		expect(mergeTask(cached, {id: 1, blocking_count: 0, is_blocked: false})).toMatchObject({
-			blocking_count: 0, is_blocked: false,
-		})
-	})
 	it('moves only between loaded buckets and preserves counts', () => {
 		const buckets: Bucket[] = [{id: 1, count: 10, tasks: [{id: 4, bucket_id: 1}]}, {id: 2, count: 5, tasks: []}]
 		expect(moveTaskToBucket(buckets, {id: 4}, 99)).toBe(buckets)

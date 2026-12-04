@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -854,12 +855,43 @@ func TestRRuleMigrationFinishesPartialStates20261022220000(t *testing.T) {
 			_, err := x.Exec("UPDATE tasks SET repeats = 'FREQ=DAILY;INTERVAL=1' WHERE id = 1")
 			require.NoError(t, err)
 
-			if x.Dialect().URI().DBType == schemas.SQLITE && tc.dropFirst == "repeat_after" {
-				_, err = x.Exec("DROP INDEX IDX_tasks_repeat_after") // SQLite refuses to drop an indexed column
+			if x.Dialect().URI().DBType == schemas.SQLITE {
+				// ALTER TABLE ... DROP COLUMN needs SQLite 3.35; the minimum is older. Rebuild the
+				// table without the column instead (indexes on it go with it), as the migration does.
+				indexesBefore := tasksIndexes20261022220000(t, x)
+				require.NoError(t, rebuildTasksWithout20261022220000(x, []string{tc.dropFirst}))
+				// The migration's rebuild skips an index on either legacy column. DROP COLUMN
+				// would keep the one on the surviving column, so restore it from its stored DDL.
+				mentions := func(def, column string) bool {
+					return regexp.MustCompile(`(?i)\b` + column + `\b`).MatchString(def)
+				}
+				indexesNow := tasksIndexes20261022220000(t, x)
+				for name, def := range indexesBefore {
+					if _, ok := indexesNow[name]; !ok && def != "<implicit>" && mentions(def, tc.remaining) && !mentions(def, tc.dropFirst) {
+						_, err = x.Exec(def)
+						require.NoError(t, err, "restore index %s", name)
+					}
+				}
+				// The fixture's index set is exactly what DROP COLUMN leaves: the surviving column's
+				// index present, the dropped column's absent.
+				want := map[string]bool{}
+				for name, def := range indexesBefore {
+					if def == "<implicit>" || !mentions(def, tc.dropFirst) {
+						want[strings.ToLower(name)] = true
+					}
+				}
+				got := map[string]bool{}
+				for name := range tasksIndexes20261022220000(t, x) {
+					got[strings.ToLower(name)] = true
+				}
+				assert.Equal(t, want, got, "the partial-state fixture keeps the surviving column's index")
+				if tc.remaining == "repeat_after" {
+					assert.True(t, got[strings.ToLower(legacyIndexName20261022220000)], "IDX_tasks_repeat_after survives on the remaining repeat_after")
+				}
+			} else {
+				_, err = x.Exec("ALTER TABLE tasks DROP COLUMN " + tc.dropFirst)
 				require.NoError(t, err)
 			}
-			_, err = x.Exec("ALTER TABLE tasks DROP COLUMN " + tc.dropFirst)
-			require.NoError(t, err)
 
 			before := snapshot20261022220000(t, x)
 			require.Contains(t, before.columns, tc.remaining)
@@ -969,4 +1001,13 @@ func TestRRuleMigrationKeepsSequenceOfEmptyTable20261022220000(t *testing.T) {
 	require.NoError(t, migrateRRule20261022220000(x))
 
 	assert.Equal(t, "900000", sqliteSequence20261022220000(t, x))
+}
+
+// A conversion page is inserted in sub-batches so no statement binds more than the 999 variables
+// SQLite before 3.32 allows, whatever the page size.
+func TestRRuleMigrationBackupInsertStaysUnderVariableLimit20261022220000(t *testing.T) {
+	columns := reflect.TypeOf(taskRepeatBackup20261022220000{}).NumField()
+	assert.Equal(t, taskRepeatBackupColumns20261022220000, columns, "the constant tracks the backup row's columns")
+	assert.LessOrEqual(t, rruleBackupInsertRows20261022220000*columns, 999)
+	assert.Positive(t, rruleBackupInsertRows20261022220000)
 }

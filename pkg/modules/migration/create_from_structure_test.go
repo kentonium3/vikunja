@@ -788,6 +788,83 @@ func TestInsertFromStructureFileProvider(t *testing.T) {
 	})
 }
 
+type contentAttachmentProvider struct {
+	testFileProvider
+}
+
+func (p *contentAttachmentProvider) OpenAttachment(_ *models.TaskAttachment) (io.ReadSeekCloser, int64, error) {
+	return &trackedReadSeekCloser{Reader: bytes.NewReader([]byte{1, 2, 3, 4})}, 4, nil
+}
+
+func TestInsertFromStructureCoverImage(t *testing.T) {
+	u := &user.User{ID: 1}
+	attachment := func(id int64) []*models.TaskAttachment {
+		return []*models.TaskAttachment{
+			{
+				ID: id,
+				File: &files.File{
+					Name:        "file.png",
+					Size:        4,
+					FileContent: []byte{1, 2, 3, 4},
+				},
+			},
+		}
+	}
+
+	for name, insert := range map[string]func([]*models.ProjectWithTasksAndBuckets) error{
+		"in-memory": func(str []*models.ProjectWithTasksAndBuckets) error {
+			return InsertFromStructure(str, u)
+		},
+		"file provider": func(str []*models.ProjectWithTasksAndBuckets) error {
+			return InsertFromStructureWithFileProvider(str, u, &contentAttachmentProvider{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db.LoadAndAssertFixtures(t)
+			noCover := &models.TaskWithComments{
+				Task: models.Task{
+					Title:       "without cover",
+					Attachments: attachment(0),
+				},
+			}
+			withCover := &models.TaskWithComments{
+				Task: models.Task{
+					Title:                  "with cover",
+					Attachments:            attachment(42),
+					CoverImageAttachmentID: 42,
+				},
+			}
+			structure := []*models.ProjectWithTasksAndBuckets{
+				{
+					Project: models.Project{Title: "cover import"},
+					Tasks: []*models.TaskWithComments{
+						noCover,
+						withCover,
+					},
+				},
+			}
+
+			require.NoError(t, insert(structure))
+
+			db.AssertExists(t, "task_attachments", map[string]interface{}{
+				"task_id": noCover.ID,
+			}, false)
+			db.AssertExists(t, "tasks", map[string]interface{}{
+				"id":                        noCover.ID,
+				"cover_image_attachment_id": 0,
+			}, false)
+			db.AssertExists(t, "task_attachments", map[string]interface{}{
+				"id":      withCover.Attachments[0].ID,
+				"task_id": withCover.ID,
+			}, false)
+			db.AssertExists(t, "tasks", map[string]interface{}{
+				"id":                        withCover.ID,
+				"cover_image_attachment_id": withCover.Attachments[0].ID,
+			}, false)
+		})
+	}
+}
+
 type panickingAttachmentProvider struct {
 	testFileProvider
 }
@@ -865,29 +942,12 @@ func TestInsertFromStructureRejectsViewTaskFanOut(t *testing.T) {
 	db.AssertMissing(t, "projects", map[string]interface{}{"title": "view fan-out project"})
 }
 
-func TestStructureWriterCompatibility(t *testing.T) {
+func TestImportKanbanBucketReferences(t *testing.T) {
 	db.LoadAndAssertFixtures(t)
-	u := &user.User{ID: 1}
-	structure := []*models.ProjectWithTasksAndBuckets{
-		{Project: models.Project{Title: "Reference source"}, Tasks: []*models.TaskWithComments{{Task: models.Task{ID: 100, Title: "Parent", RelatedTasks: models.RelatedTaskMap{models.RelationKindSubtask: {{ID: 200}, {ID: 999999}}}}}}},
-		{Project: models.Project{Title: "Reference target"}, Tasks: []*models.TaskWithComments{{Task: models.Task{ID: 200, Title: "Child"}}}},
-	}
-	require.NoError(t, InsertFromStructure(structure, u))
-	parent, child := &structure[0].Tasks[0].Task, &structure[1].Tasks[0].Task
-	s := db.NewSession()
-	defer s.Close()
-	// Preservation controls: forward references resolve across the complete structure;
-	// missing pending references are skipped, rather than linked to existing task IDs.
-	rows := []*models.TaskRelation{}
-	require.NoError(t, s.Where("task_id = ?", parent.ID).Find(&rows))
-	require.Len(t, rows, 1)
-	assert.Equal(t, child.ID, rows[0].OtherTaskID)
-	assert.Equal(t, models.RelationKindSubtask, rows[0].RelationKind)
-	db.AssertExists(t, "task_relations", map[string]interface{}{"task_id": child.ID, "other_task_id": parent.ID, "relation_kind": models.RelationKindParenttask}, false)
-	require.NoError(t, parent.ReadOne(s, u))
-	assert.Equal(t, []models.TaskRelationReference{{OtherTaskID: child.ID, Kind: models.RelationKindSubtask, Role: "child"}}, models.GroupTaskRelations(parent.RelatedTasks).Hierarchy)
-	// Preservation control: direct batch writer rejects an out-of-batch target.
-	// The successful InsertFromStructure above is the positive control for this fixture.
-	parent.RelatedTasks = models.RelatedTaskMap{models.RelationKindSubtask: {child}}
-	require.ErrorContains(t, models.CreateTaskRelationsForImport(s, []*models.Task{parent}, u), "not part of the imported batch")
+	view := &models.ProjectView{ID: 40, Title: "Workflow", ViewKind: models.ProjectViewKindKanban, DefaultBucketID: 60, DoneBucketID: 70}
+	first := &models.Bucket{ID: 60, Title: "Open", ProjectViewID: 40}
+	last := &models.Bucket{ID: 70, Title: "Shipped", ProjectViewID: 40}
+	p := &models.ProjectWithTasksAndBuckets{Project: models.Project{Title: "Workflow", Views: []*models.ProjectView{view}}, Buckets: []*models.Bucket{first, last}}
+	require.NoError(t, InsertFromStructure([]*models.ProjectWithTasksAndBuckets{p}, &user.User{ID: 1}))
+	db.AssertExists(t, "project_views", map[string]any{"id": view.ID, "default_bucket_id": first.ID, "done_bucket_id": last.ID}, false)
 }

@@ -27,21 +27,13 @@ async function setupFilterWithSubtask(apiContext: APIRequestContext, userToken: 
 
 	const headers = {'Authorization': `Bearer ${userToken}`}
 
-	const relation = await apiContext.post(`/api/v2/tasks/${parent.id}/relations`, {
+	await apiContext.put(`tasks/${parent.id}/relations`, {
 		headers,
 		data: {
 			other_task_id: subtask.id,
 			relation_kind: 'subtask',
 		},
 	})
-
-	expect(relation.ok(), await relation.text()).toBe(true)
-	// Named grouped-read positive control accompanies both filter ratchets.
-	const read = await apiContext.get(`/api/v2/tasks/${subtask.id}`, {headers})
-	expect(read.ok()).toBe(true)
-	expect((await read.json()).relations.hierarchy).toContainEqual(expect.objectContaining({
-		other_task_id: parent.id, relation_kind: 'parenttask', role: 'parent',
-	}))
 
 	const filterResponse = await apiContext.put('filters', {
 		headers,
@@ -54,7 +46,6 @@ async function setupFilterWithSubtask(apiContext: APIRequestContext, userToken: 
 			},
 		},
 	})
-	expect(filterResponse.ok(), await filterResponse.text()).toBe(true)
 	const filter = await filterResponse.json()
 
 	return {parent, subtask, filterProjectId: filter.id * -1 - 1}

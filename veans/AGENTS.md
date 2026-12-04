@@ -94,6 +94,9 @@ oddly, suspect one of these:
   task into it, and moving a done task out un-marks it. So `scrapped` is
   done=false in the Scrapped bucket; `list --ready` treats a scrapped
   blocker as resolved. Create honors `bucket_id` on current servers.
+- **Attachment upload answers 201 even when the file is rejected.** `POST
+  /tasks/{id}/attachments` (multipart, field `files`) reports per-file
+  failures in `errors`; `UploadTaskAttachment` turns those into an error.
 - **Bot user creation is `POST /user/bots`**, not `/bots` — the routes
   are registered under the `/user` subgroup. Same prefix for
   `GET /user/bots`.
@@ -261,7 +264,7 @@ Everything else (`list`, `show`, `create`, `update`, `claim`, `api`,
   (`render.go`): it fills URLs, drops nested related-task descriptions and
   applies `--fields`, which is parsed before any request. Adding new
   top-level keys to `client.Task` is an implicit API change (they also
-  become valid `--fields` names) — bump `prime`'s "useful fields" note
+  become valid `--fields` names) — bump `prime`'s "Key fields" note
   alongside.
 
 ## Things to *not* do

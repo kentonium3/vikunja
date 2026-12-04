@@ -29,11 +29,10 @@ import {
 } from '@/client/generated'
 import {assertClientRequestContext, captureClientRequestContext} from '@/client/requestContext'
 import {contextMutationOptions} from './contextMutation'
-import {normalizeTask, taskKeys, discoverTaskDependants, type PaginatedTaskResponse, type TaskResponse} from './tasks'
+import {normalizeTask, taskKeys, type PaginatedTaskResponse, type TaskResponse} from './tasks'
 import {bucketKeys, kanbanKeys, normalizeBucket, type BoardData} from './kanban'
 import {
 	insertTaskIntoBoards,
-	refreshDependantDetails,
 	invalidateTaskMembership,
 	mapTaskEverywhere,
 	removeTaskEverywhere,
@@ -229,19 +228,6 @@ export function createTaskMutationOptions() {
 
 export function updateTaskMutationOptions(optimistic = false) {
 	return contextMutationOptions({
-		prepare: async (task: UpdateTaskInput, {client, request}) => {
-			// This invocation is already pending during prepare. Another pending write
-			// can make all cached copies agree optimistically while the server differs.
-			const overlapping = client.getMutationCache().findAll({
-				status: 'pending',
-				predicate: mutation => (mutation.state.variables as Task | undefined)?.id === task.id,
-			}).length > 1
-			if (task.done === undefined || (!overlapping && cachedDoneIsUnchanged(client, task.id, task.done))) return undefined
-			return discoverTaskDependants(task.id, request)
-		},
-		onPreparedSettled: async (prepared, _input, {client, request}) => {
-			if (prepared) await refreshDependantDetails(client, prepared.dependantIDs, request)
-		},
 		mutationFn: patchTask,
 		optimistic: optimistic ? {
 			queryKeys: ({id}, client) => taskQueryKeys(client, id),
@@ -266,32 +252,8 @@ export function updateTaskMutationOptions(optimistic = false) {
 	})
 }
 
-function cachedDoneIsUnchanged(client: QueryClient, id: number, done: boolean): boolean {
-	let found = false
-	const agrees = (tasks: readonly Task[]): boolean => {
-		for (const task of tasks) {
-			if (task.id === id) {
-				found = true
-				if (task.done !== done) return false
-			}
-			if (!agrees(Object.values(task.related_tasks ?? {}).flatMap(tasks => tasks ?? []))) return false
-		}
-		return true
-	}
-	const details = client.getQueriesData<TaskResponse>({queryKey: taskKeys.details})
-	// Any conflicting or missing evidence requires discovery, regardless of cache order.
-	return agrees([
-		...details.flatMap(([, task]) => task ? [task] : []),
-		...client.getQueriesData<TaskResponse[]>({queryKey: taskKeys.allLists}).flatMap(([, tasks]) => tasks ?? []),
-		...client.getQueriesData<PaginatedTaskResponse>({queryKey: taskKeys.lists}).flatMap(([, page]) => page?.items ?? []),
-		...client.getQueriesData<BoardData>({queryKey: kanbanKeys.all}).flatMap(([, board]) => board?.buckets.flatMap(bucket => bucket.tasks) ?? []),
-	]) && found
-}
-
 export function deleteTaskMutationOptions() {
 	return contextMutationOptions({
-		prepare: (id: number, {request}) => discoverTaskDependants(id, request),
-		onPreparedSettled: (prepared, _id, {client, request}) => refreshDependantDetails(client, prepared.dependantIDs, request),
 		mutationFn: async (id: number) => { await tasksDelete({path: {task: id}}) },
 		onSuccess: (_data, id, client) => removeTaskEverywhere(client, id),
 		onSettled: (_id, client) => invalidateAfterTrashChange(client),
@@ -429,9 +391,8 @@ export function createTaskRelationMutationOptions() {
 	return contextMutationOptions({
 		mutationFn: async ({taskId, ...body}: TaskRelationWritable & {taskId: number}) =>
 			(await tasksRelationsCreate({path: {task: taskId}, body})).data,
-		onPreparedSettled: async (_prepared, {taskId, other_task_id}, {client, request}) => {
+		onSettled: async ({taskId, other_task_id}, client) => {
 			await invalidateTaskMembership(client, taskId, 'active')
-			assertClientRequestContext(request)
 			if (other_task_id) await invalidateTaskMembership(client, other_task_id, 'active')
 		},
 	})
@@ -441,9 +402,8 @@ export function deleteTaskRelationMutationOptions() {
 		mutationFn: async (path: TasksRelationsDeleteData['path']) => {
 			await tasksRelationsDelete({path})
 		},
-		onPreparedSettled: async (_prepared, {task, otherTask}, {client, request}) => {
+		onSettled: async ({task, otherTask}, client) => {
 			await invalidateTaskMembership(client, task, 'active')
-			assertClientRequestContext(request)
 			await invalidateTaskMembership(client, otherTask, 'active')
 		},
 	})

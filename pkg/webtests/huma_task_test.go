@@ -22,11 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"time"
-
 	"testing"
-
-	"github.com/labstack/echo/v5"
 
 	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
@@ -274,6 +270,11 @@ func TestHumaTask_ReadByIndex(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
 		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, models.ErrCodeProjectDoesNotExist))
 	})
+	t.Run("Identifier of an inaccessible project looks like an unknown one", func(t *testing.T) {
+		rec := get("TEST2", "1")
+		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), fmt.Sprintf(`"code":%d`, models.ErrCodeProjectDoesNotExist))
+	})
 	t.Run("Nonexistent index returns 404", func(t *testing.T) {
 		rec := get("1", "99999")
 		assert.Equal(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
@@ -482,213 +483,4 @@ func TestHumaTask_ETagReturns304(t *testing.T) {
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotModified, rec.Code, "body: %s", rec.Body.String())
-}
-
-// Use private IDs/indexes and restore the shared fixtures after
-// each case. Setup is committed before HTTP requests open their own sessions.
-func wp04Fixture(t *testing.T) (*echo.Echo, string) {
-	t.Helper()
-	e, err := setupTestEnv()
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, db.LoadFixtures()) })
-	s := db.NewSession()
-	for _, task := range []*models.Task{
-		{ID: 9000, Index: 9000, ProjectID: 1, Title: "wp04 dependant", CreatedByID: 1},
-		{ID: 9001, Index: 9001, ProjectID: 1, Title: "wp04 prerequisite", CreatedByID: 1, Description: "<p>Readable header</p>"},
-	} {
-		_, err = s.Insert(task)
-		require.NoError(t, err)
-	}
-	require.NoError(t, s.Commit())
-	require.NoError(t, s.Close())
-	return e, humaTokenFor(t, &testuser1)
-}
-
-func wp04Object(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
-	t.Helper()
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	return body
-}
-
-func readTaskJSON(t *testing.T, e *echo.Echo, token, path string) (*httptest.ResponseRecorder, map[string]any) {
-	t.Helper()
-	rec := humaRequest(t, e, http.MethodGet, path, "", token, "")
-	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
-	return rec, wp04Object(t, rec)
-}
-
-func wp04Groups(t *testing.T, task map[string]any) map[string]any {
-	t.Helper()
-	groups, ok := task["relations"].(map[string]any)
-	require.True(t, ok, "projected task must carry relations: %v", task["id"])
-	require.Len(t, groups, 5)
-	for _, concern := range []string{"hierarchy", "dependency", "duplication", "lineage", "association"} {
-		_, ok := groups[concern].([]any)
-		assert.True(t, ok, "%s must be an array, including when empty", concern)
-	}
-	return groups
-}
-
-func wp04State(t *testing.T, task map[string]any, count int) {
-	t.Helper()
-	assert.Equal(t, float64(count), task["blocking_count"], "loaded zero must not be omitted") //nolint:testifylint // JSON integer values must match exactly.
-	assert.Equal(t, count > 0, task["is_blocked"], "loaded false must not be omitted")
-	assert.NotContains(t, task, "relation_state")
-}
-
-func wp04Relation(t *testing.T, e *echo.Echo, token, kind string) {
-	t.Helper()
-	rec := humaRequest(t, e, http.MethodPost, "/api/v2/tasks/9000/relations",
-		fmt.Sprintf(`{"other_task_id":9001,"relation_kind":%q}`, kind), token, "")
-	require.Equal(t, http.StatusCreated, rec.Code, "relation setup: %s", rec.Body.String())
-}
-
-func TestHumaTaskRelations_Projection(t *testing.T) {
-	for _, path := range []string{"/api/v2/tasks/9000", "/api/v2/projects/1/tasks/by-index/9000", "/api/v2/projects/TEST1/tasks/by-index/9000"} {
-		t.Run(path, func(t *testing.T) {
-			e, token := wp04Fixture(t)
-			wp04Relation(t, e, token, "blocked")
-			_, task := readTaskJSON(t, e, token, path+"?format=markdown")
-			assert.Equal(t, float64(9000), task["id"])          //nolint:testifylint // JSON integer values must match exactly.
-			assert.Equal(t, float64(2), task["max_permission"]) //nolint:testifylint // JSON integer values must match exactly.
-			assert.NotContains(t, task, "body")
-			assert.NotContains(t, task, "blocking_count")
-			assert.NotContains(t, task, "is_blocked")
-			headers := task["related_tasks"].(map[string]any)["blocked"].([]any)
-			require.Len(t, headers, 1)
-			header := headers[0].(map[string]any)
-			assert.Equal(t, float64(9001), header["id"]) //nolint:testifylint // JSON integer values must match exactly.
-			assert.Equal(t, "Readable header", strings.TrimSpace(header["description"].(string)))
-			assert.NotContains(t, header, "relations")
-			assert.NotContains(t, header, "blocking_count")
-			groups := wp04Groups(t, task)
-			assert.Equal(t, []any{map[string]any{"other_task_id": float64(9001), "relation_kind": "blocked", "role": "prerequisite", "strength": "hard"}}, groups["dependency"])
-		})
-	}
-}
-
-func TestHumaTaskRelations_Expansion(t *testing.T) {
-	for _, query := range []string{"expand=relation_state", "expand=relation_state&expand=relation_state", "expand=relation_state&expand=comment_count"} {
-		t.Run(query, func(t *testing.T) {
-			e, token := wp04Fixture(t)
-			wp04Relation(t, e, token, "blocked")
-			invalid := humaRequest(t, e, http.MethodGet, "/api/v2/tasks/9000?"+query+"&expand=bogus", "", token, "")
-			assert.Equal(t, http.StatusUnprocessableEntity, invalid.Code)
-			_, task := readTaskJSON(t, e, token, "/api/v2/tasks/9000?"+query)
-			wp04Groups(t, task)
-			wp04State(t, task, 1)
-			if strings.Contains(query, "comment_count") {
-				assert.Equal(t, float64(0), task["comment_count"]) //nolint:testifylint // JSON integer values must match exactly.
-			}
-			_, inverse := readTaskJSON(t, e, token, "/api/v2/tasks/9001?"+query)
-			wp04State(t, inverse, 0)
-		})
-	}
-}
-
-func TestHumaTaskRelations_Conditional(t *testing.T) {
-	for _, path := range []string{"/api/v2/tasks/9000", "/api/v2/projects/1/tasks/by-index/9000", "/api/v2/projects/TEST1/tasks/by-index/9000"} {
-		t.Run(path, func(t *testing.T) {
-			e, token := wp04Fixture(t)
-			wp04Relation(t, e, token, "blocked")
-			request := func(expanded bool, etag, ims string) *httptest.ResponseRecorder {
-				target := path
-				if expanded {
-					target += "?expand=relation_state"
-				}
-				req := httptest.NewRequest(http.MethodGet, target, nil)
-				req.Header.Set("Authorization", "Bearer "+token)
-				if etag != "" {
-					req.Header.Set("If-None-Match", etag)
-				}
-				if ims != "" {
-					req.Header.Set("If-Modified-Since", ims)
-				}
-				rec := httptest.NewRecorder()
-				e.ServeHTTP(rec, req)
-				return rec
-			}
-			legacy := request(false, "", "")
-			require.Equal(t, http.StatusOK, legacy.Code)
-			assert.Equal(t, http.StatusNotModified, request(false, legacy.Header().Get("ETag"), "").Code)
-			first := request(true, "", "")
-			require.Equal(t, http.StatusOK, first.Code, first.Body.String())
-			task := wp04Object(t, first)
-			wp04State(t, task, 1)
-			etag := first.Header().Get("ETag")
-			assert.NotEqual(t, legacy.Header().Get("ETag"), etag)
-			assert.Equal(t, http.StatusNotModified, request(true, etag, "").Code)
-			// A far-future IMS matches the unchanged base timestamp but proves no
-			// freshness for the derived representation, with or without stale ETag.
-			ims := time.Now().Add(24 * time.Hour).UTC().Format(http.TimeFormat)
-			assert.Equal(t, http.StatusOK, request(true, "", ims).Code)
-			s := db.NewSession()
-			_, err := s.ID(9001).Cols("done").Update(&models.Task{Done: true})
-			require.NoError(t, err)
-			require.NoError(t, s.Commit())
-			require.NoError(t, s.Close())
-			changed := request(true, etag, ims)
-			require.Equal(t, http.StatusOK, changed.Code, changed.Body.String())
-			after := wp04Object(t, changed)
-			wp04State(t, after, 0)
-			assert.Equal(t, task["updated"], after["updated"], "prerequisite completion must not touch dependant Updated")
-			assert.NotEqual(t, etag, changed.Header().Get("ETag"))
-			assert.Equal(t, http.StatusNotModified, request(true, changed.Header().Get("ETag"), "").Code)
-			assert.Equal(t, http.StatusNotModified, request(false, legacy.Header().Get("ETag"), "").Code)
-		})
-	}
-}
-
-func TestHumaTaskRelations_Redirect(t *testing.T) {
-	e, token := wp04Fixture(t)
-	s := db.NewSession()
-	_, err := s.Insert(&models.TaskIndexAlias{ProjectID: 1, Index: 8999, TaskID: 9000}, &models.TaskIndexAlias{ProjectID: 2, Index: 8999, TaskID: 9000}, &models.TaskIndexAlias{ProjectID: 1, Index: 8998, TaskID: 13})
-	require.NoError(t, err)
-	require.NoError(t, s.Commit())
-	require.NoError(t, s.Close())
-	query := "?expand=relation_state&expand=comment_count&format=markdown"
-	// Existing unexpanded redirect is the successful same-fixture control.
-	plain := humaRequest(t, e, http.MethodGet, "/api/v2/projects/1/tasks/by-index/8999", "", token, "")
-	require.Equal(t, http.StatusTemporaryRedirect, plain.Code, plain.Body.String())
-	rec := humaRequest(t, e, http.MethodGet, "/api/v2/projects/1/tasks/by-index/8999"+query, "", token, "")
-	require.Equal(t, http.StatusTemporaryRedirect, rec.Code, rec.Body.String())
-	assert.Equal(t, "/api/v2/projects/1/tasks/by-index/9000"+query, rec.Header().Get("Location"))
-	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
-	for _, path := range []string{"/api/v2/projects/2/tasks/by-index/8999", "/api/v2/projects/1/tasks/by-index/8998"} {
-		denied := humaRequest(t, e, http.MethodGet, path+query, "", token, "")
-		assert.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
-		assert.Empty(t, denied.Header().Get("Location"))
-	}
-	_, current := readTaskJSON(t, e, token, rec.Header().Get("Location"))
-	wp04Groups(t, current)
-	wp04State(t, current, 0)
-}
-
-func TestHumaTaskRelations_LegacyAndWriteShapes(t *testing.T) {
-	e, token := wp04Fixture(t)
-	wp04Relation(t, e, token, "blocked")
-	for _, path := range []string{"/api/v1/tasks/9000", "/api/v1/tasks/9000?expand=comment_count"} {
-		_, body := readTaskJSON(t, e, token, path)
-		assert.NotContains(t, body, "relations")
-		assert.NotContains(t, body, "blocking_count")
-	}
-	v1Expansion := humaRequest(t, e, http.MethodGet, "/api/v1/tasks/9000?expand=relation_state", "", token, "")
-	assert.Equal(t, http.StatusPreconditionFailed, v1Expansion.Code, v1Expansion.Body.String())
-	v1write := humaRequest(t, e, http.MethodPut, "/api/v1/tasks/9000/relations", `{"other_task_id":9001,"relation_kind":"follows"}`, token, "")
-	require.Equal(t, http.StatusCreated, v1write.Code, v1write.Body.String())
-	for _, write := range []struct{ path, body string }{
-		{"/api/v2/projects/1/tasks", `{"title":"wp04 create"}`},
-		{"/api/v2/projects/1/tasks/bulk", `{"tasks":[{"title":"wp04 bulk"}]}`},
-		{"/api/v2/tasks/9000/duplicate", `{}`},
-	} {
-		rec := humaRequest(t, e, http.MethodPost, write.path, write.body, token, "")
-		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-		assert.NotContains(t, rec.Body.String(), `"relations":`)
-		assert.NotContains(t, rec.Body.String(), `"blocking_count":`)
-		assert.NotContains(t, rec.Body.String(), `"is_blocked":`)
-	}
-	_, expanded := readTaskJSON(t, e, token, "/api/v2/tasks/9000?expand=relation_state")
-	wp04State(t, expanded, 1)
-	wp04Groups(t, expanded)
 }

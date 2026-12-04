@@ -2,22 +2,14 @@ import {QueryClient} from '@tanstack/vue-query'
 import {beforeEach, describe, expect, it, vi} from 'vitest'
 import {error, success} from '@/message'
 
-const session = vi.hoisted(() => ({epoch: 1, apiBaseUrl: '/api/v2/'}))
-vi.mock('@/i18n', () => ({i18n: {global: {t: (key: string) => key}}}))
+const session = vi.hoisted(() => ({epoch: 1}))
 vi.mock('@/message', () => ({success: vi.fn(), error: vi.fn()}))
 vi.mock('@/helpers/auth', () => ({
 	getAuthSessionEpoch: () => session.epoch,
-	onTokenRefreshed: vi.fn(),
 	getToken: () => null,
 	getTokenIdentity: () => null,
 }))
-vi.mock('@/helpers/apiUrl', () => ({getApiBaseUrl: () => session.apiBaseUrl}))
-
-import {updateTaskMutationOptions} from './taskMutations'
-import {taskKeys, normalizeTask} from './tasks'
-
-const sdk = vi.hoisted(() => ({tasksRead: vi.fn(), patchTasksRead: vi.fn()}))
-vi.mock('@/client/generated', () => sdk)
+vi.mock('@/helpers/apiUrl', () => ({getApiBaseUrl: () => '/api/v2/'}))
 
 import {contextMutationOptions} from './contextMutation'
 
@@ -25,7 +17,6 @@ let client: QueryClient
 beforeEach(() => {
 	vi.resetAllMocks()
 	session.epoch = 1
-	session.apiBaseUrl = '/api/v2/'
 	client = new QueryClient()
 })
 
@@ -217,29 +208,5 @@ describe('contextMutationOptions optimistic updates', () => {
 		expect(mutationFn).not.toHaveBeenCalled()
 		expect(client.getQueryData(listKey)).toEqual(['before'])
 		expect(error).not.toHaveBeenCalled()
-	})
-})
-
-describe('discovery context fencing', () => {
-	it.each(['auth', 'query'])('aborts a delayed discovery after %s context changes without writing or refreshing the new cache', async kind => {
-		let release!: (value: {data: object}) => void
-		const discovery = new Promise<{data: object}>(resolve => { release = resolve })
-		sdk.tasksRead.mockReturnValue(discovery)
-		sdk.patchTasksRead.mockResolvedValue({data: {id: 1, done: true}})
-		client.setQueryData(taskKeys.detail(1), normalizeTask({id: 1, done: false}))
-		const pending = client.getMutationCache().build(client, updateTaskMutationOptions(true)).execute({id: 1, done: true}).catch(cause => cause)
-		try {
-			await vi.waitFor(() => expect(sdk.tasksRead).toHaveBeenCalled())
-			if (kind === 'auth') session.epoch++
-			else session.apiBaseUrl = '/other/api/v2/'
-			client.clear()
-			client.setQueryData(taskKeys.detail(1), {id: 1, title: 'new context'})
-			release({data: {id: 1, relations: {dependency: [{other_task_id: 2, role: 'dependant', strength: 'hard'}]}}})
-			expect(await pending).toMatchObject({name: 'AbortError'})
-			expect(sdk.patchTasksRead).not.toHaveBeenCalled()
-			expect(client.getQueryData(taskKeys.detail(1))).toEqual({id: 1, title: 'new context'})
-			expect(sdk.tasksRead).toHaveBeenCalledTimes(1)
-			expect(error).not.toHaveBeenCalled()
-		} finally { release({data: {id: 1, relations: {dependency: []}}}); await pending }
 	})
 })

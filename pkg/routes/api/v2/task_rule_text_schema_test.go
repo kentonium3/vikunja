@@ -21,12 +21,10 @@ import (
 	"maps"
 	"slices"
 	"testing"
-	"time"
 
 	"code.vikunja.io/api/pkg/models"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/conditional"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -186,7 +184,7 @@ func TestTaskRuleTextSchema_OpenAPI(t *testing.T) {
 	assert.Equal(t, taskWith(writeResult...), propertyNames(r.response("tasks-update", "200")))
 	assert.Equal(t, taskWith(ruleTextField, "initial_due_time"), propertyNames(r.request("tasks-create")))
 	// The read body is also the update input, so AutoPatch's GET then PUT echo validates.
-	assert.Equal(t, taskWith("max_permission", ruleTextField, "initial_due_time", "relations", "blocking_count", "is_blocked"), propertyNames(r.response("tasks-read", "200")))
+	assert.Equal(t, taskWith("max_permission", ruleTextField, "initial_due_time"), propertyNames(r.response("tasks-read", "200")))
 	assert.Equal(t, propertyNames(r.response("tasks-read", "200")), propertyNames(r.request("tasks-update")))
 
 	// Documented scope limit (research R-4): list and bulk operations do not carry the field.
@@ -226,33 +224,4 @@ func TestTaskRuleTextSchema_V1Unchanged(t *testing.T) {
 	raw, err = json.Marshal(newTaskWriteBody(&models.Task{ID: 1, Title: "plain"}, initialDueResult{}))
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), ruleTextField, "absent when the task does not repeat")
-}
-
-// The rule and derived relation state can change independently of the task timestamp.
-func TestTaskRuleText_ETagIncludesRuleAndRelationState(t *testing.T) {
-	task := &models.Task{ID: 1, Updated: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), Repeats: "FREQ=DAILY"}
-	body := func(states map[int64]models.TaskRelationState) *taskReadOneBody {
-		return &taskReadOneBody{TaskReadFields: projectTask(task, states), RepeatsRRule: ruleTextOf(task)}
-	}
-	for _, expanded := range []bool{false, true} {
-		var states map[int64]models.TaskRelationState
-		if expanded {
-			states = map[int64]models.TaskRelationState{1: {BlockingCount: 1}}
-		}
-		first, err := conditionalTaskReadResponse(&conditional.Params{}, body(states), 1)
-		require.NoError(t, err)
-		_, err = conditionalTaskReadResponse(&conditional.Params{IfNoneMatch: []string{first.ETag}}, body(states), 1)
-		require.Error(t, err, "unchanged representation satisfies If-None-Match")
-		task.Repeats = "FREQ=WEEKLY"
-		changed, err := conditionalTaskReadResponse(&conditional.Params{IfNoneMatch: []string{first.ETag}}, body(states), 1)
-		require.NoError(t, err, "a changed rule invalidates the old ETag at the same timestamp")
-		assert.NotEqual(t, first.ETag, changed.ETag)
-		if expanded {
-			states[1] = models.TaskRelationState{BlockingCount: 0}
-			unblocked, err := conditionalTaskReadResponse(&conditional.Params{IfNoneMatch: []string{changed.ETag}, IfModifiedSince: task.Updated}, body(states), 1)
-			require.NoError(t, err, "relation state is fresh independently of the task timestamp")
-			assert.NotEqual(t, changed.ETag, unblocked.ETag)
-		}
-		task.Repeats = "FREQ=DAILY"
-	}
 }

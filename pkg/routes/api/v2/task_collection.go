@@ -30,7 +30,7 @@ import (
 const taskListFilterDoc = "Filtering, sorting and search apply to every variant. See https://vikunja.io/docs/filters for the filter language."
 
 type taskListBody struct {
-	Body Paginated[taskReadModel]
+	Body Paginated[*models.Task]
 }
 
 // bucketsWithTasksBody is the buckets-with-tasks response. It is not paginated:
@@ -52,7 +52,7 @@ type bucketsWithTasksBody struct {
 // The three input structs below embed it but keep their path params inline:
 // Huma lists every path:"" field regardless of the route template, so a shared
 // project/view field would leak onto a narrower route as a phantom path param.
-// Bucket inputs keep their own expansion vocabulary.
+// taskListViewInput is shared by both view-scoped endpoints.
 type TaskListQueryParams struct {
 	ListParams
 	Filter             string   `query:"filter" doc:"Filter query to match tasks by, e.g. \"done = false && due_date < now+7d\". Combine conditions with && or || (not and/or) and group them with parentheses. Operators: =, !=, >, >=, <, <=, like, in, not in. See https://vikunja.io/docs/filters."`
@@ -61,31 +61,22 @@ type TaskListQueryParams struct {
 	IncludeSubprojects bool     `query:"include_subprojects" doc:"If true, also returns tasks from all descendant subprojects the user can access. Ignored outside a concrete project, in kanban views and for link shares. Their position in this view is stored separately from the one in their own project's views."`
 	SortBy             []string `query:"sort_by,explode" doc:"Fields to sort by (e.g. done, priority). Repeatable; pair positionally with order_by. The special value relevance sorts by search relevance (most relevant first, requires s; ignored when the database cannot score the query)."`
 	OrderBy            []string `query:"order_by,explode" doc:"Sort order per sort_by field, asc or desc. Repeatable; defaults to asc."`
+	Expand             []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread" doc:"Embed extra, more expensive data per task. Repeatable."`
 	Format             string   `query:"format" enum:"html,markdown" doc:"How rich-text fields are exchanged. See the API description."`
 }
 
-type taskListBucketsInput struct {
-	Expand    []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread" doc:"Embed extra, more expensive data per task. Repeatable."`
-	ProjectID int64    `path:"project" doc:"The numeric id of the project."`
-	ViewID    int64    `path:"view" doc:"The numeric id of the project view."`
-	TaskListQueryParams
-}
-
 type taskListAllInput struct {
-	Expand []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread,relation_state" doc:"Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state."`
 	TaskListQueryParams
 }
 
 type taskListProjectInput struct {
-	Expand    []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread,relation_state" doc:"Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state."`
-	ProjectID int64    `path:"project" doc:"The numeric id of the project."`
+	ProjectID int64 `path:"project" doc:"The numeric id of the project."`
 	TaskListQueryParams
 }
 
 type taskListViewInput struct {
-	Expand    []string `query:"expand,explode" enum:"subtasks,buckets,reactions,comments,comment_count,time_entries_count,is_unread,relation_state" doc:"Embed extra data per task. Repeatable; relation_state loads advisory hard prerequisite state."`
-	ProjectID int64    `path:"project" doc:"The numeric id of the project."`
-	ViewID    int64    `path:"view" doc:"The numeric id of the project view."`
+	ProjectID int64 `path:"project" doc:"The numeric id of the project."`
+	ViewID    int64 `path:"view" doc:"The numeric id of the project view."`
 	TaskListQueryParams
 }
 
@@ -103,7 +94,7 @@ type taskListFilters struct {
 }
 
 func (in TaskListQueryParams) filters() taskListFilters {
-	return taskListFilters{in.Q, in.Filter, in.FilterTimezone, in.FilterIncludeNulls, in.IncludeSubprojects, in.SortBy, in.OrderBy, nil}
+	return taskListFilters{in.Q, in.Filter, in.FilterTimezone, in.FilterIncludeNulls, in.IncludeSubprojects, in.SortBy, in.OrderBy, in.Expand}
 }
 
 // collection turns the bound query into a TaskCollection. The search term
@@ -165,7 +156,7 @@ func RegisterTaskCollectionRoutes(api huma.API) {
 	Register(api, huma.Operation{
 		OperationID: "project-view-buckets-tasks-list",
 		Summary:     "List a kanban view's buckets with their tasks",
-		Description: "Returns the buckets of a project's kanban view, each populated with the tasks in it. Requires read access to the project. Rejects the relation_state expansion. Not paginated: the number and size of buckets follow the view's bucket configuration, so page/per_page do not apply. " + taskListFilterDoc,
+		Description: "Returns the buckets of a project's kanban view, each populated with the tasks in it. Requires read access to the project. Not paginated: the number and size of buckets follow the view's bucket configuration, so page/per_page do not apply. " + taskListFilterDoc,
 		Method:      http.MethodGet,
 		Path:        "/projects/{project}/views/{view}/buckets/tasks",
 		Tags:        tags,
@@ -175,21 +166,15 @@ func RegisterTaskCollectionRoutes(api huma.API) {
 func init() { AddRouteRegistrar(RegisterTaskCollectionRoutes) }
 
 func tasksListAll(ctx context.Context, in *taskListAllInput) (*taskListBody, error) {
-	f := in.filters()
-	f.Expand = in.Expand
-	return readFlatTasks(ctx, f, in.Page, in.PerPage, 0, 0)
+	return readFlatTasks(ctx, in.filters(), in.Page, in.PerPage, 0, 0)
 }
 
 func projectTasksList(ctx context.Context, in *taskListProjectInput) (*taskListBody, error) {
-	f := in.filters()
-	f.Expand = in.Expand
-	return readFlatTasks(ctx, f, in.Page, in.PerPage, in.ProjectID, 0)
+	return readFlatTasks(ctx, in.filters(), in.Page, in.PerPage, in.ProjectID, 0)
 }
 
 func projectViewTasksList(ctx context.Context, in *taskListViewInput) (*taskListBody, error) {
-	f := in.filters()
-	f.Expand = in.Expand
-	return readFlatTasks(ctx, f, in.Page, in.PerPage, in.ProjectID, in.ViewID)
+	return readFlatTasks(ctx, in.filters(), in.Page, in.PerPage, in.ProjectID, in.ViewID)
 }
 
 // readFlatTasks runs DoReadAll for a flat-task endpoint and unwraps the result.
@@ -204,8 +189,7 @@ func readFlatTasks(ctx context.Context, f taskListFilters, page, perPage int, pr
 	if err != nil {
 		return nil, err
 	}
-	adapter := &taskCollectionReadAdapter{TaskCollection: tc, loadState: wantsRelationState(f.Expand)}
-	result, _, total, err := handler.DoReadAll(ctx, adapter, a, f.Q, page, perPage)
+	result, _, total, err := handler.DoReadAll(ctx, tc, a, f.Q, page, perPage)
 	if err != nil {
 		return nil, translateDomainError(err)
 	}
@@ -214,16 +198,15 @@ func readFlatTasks(ctx context.Context, f taskListFilters, page, perPage int, pr
 		return nil, fmt.Errorf("taskCollection.ReadAll returned unexpected type %T (expected []*models.Task)", result)
 	}
 	convertTasksToMarkdown(ctx, tasks...)
-	return &taskListBody{Body: NewPaginated(projectTasks(tasks, adapter.states), total, page, perPage)}, nil
+	return &taskListBody{Body: NewPaginated(tasks, total, page, perPage)}, nil
 }
 
-func projectViewBucketsTasksList(ctx context.Context, in *taskListBucketsInput) (*bucketsWithTasksBody, error) {
+func projectViewBucketsTasksList(ctx context.Context, in *taskListViewInput) (*bucketsWithTasksBody, error) {
 	a, err := authFromCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
 	f := in.filters()
-	f.Expand = in.Expand
 	tc, err := f.collection(in.ProjectID, in.ViewID, false)
 	if err != nil {
 		return nil, err

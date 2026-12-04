@@ -23,18 +23,18 @@ type repeatDecision struct {
 }
 
 // resolveIncomingRepeat decides the stored rule for a write. It owns the recurrence write
-// semantics, so create, update, bulk, duplicate and CalDAV cannot diverge. It is pure: no DB access.
+// semantics, so create, update, bulk and duplicate cannot diverge. It is pure: no DB access.
 //
 // stored: the rule currently stored ("" on create).
 // incoming: the API's structured repeat (nil when absent or null).
-// incomingRaw: an RRULE string set directly by a trusted caller (CalDAV, duplication, import), else "".
+// incomingRaw: an RRULE string set directly by a trusted caller (duplication, import), else "".
 // The v2 API's rule text (repeats_rrule) arrives through resolveV2Repeat, which passes it as
 // incomingRaw only when it changed and passed ValidateRuleText, in its canonical form.
 //
 // The rules, in order:
 //  0. incomingRaw equal to stored keeps it, without re-validation: a stored rule a later policy
 //     rejects must not fail an unrelated update. So does an incomingRaw that is the stored rule
-//     with a stale, higher COUNT (isStaleRawCount: CalDAV clients send the RRULE as last synced).
+//     with a stale, higher COUNT (isStaleRawCount: a raw rule can be echoed as last read).
 //  1. Any other incomingRaw is validated and stored verbatim. A non-nil incoming must agree with it.
 //  2. A nil incoming clears the rule. At model level nil always means "clear"; v2 PATCH turns an
 //     absent repeat into an equal echo before it gets here.
@@ -70,7 +70,7 @@ func resolveIncomingRepeat(stored string, incoming *TaskRepeat, incomingRaw stri
 			}
 			if projection.ReadOnly {
 				return repeatDecision{}, ErrInvalidData{Message: "This task's recurrence rule has parts the structured repeat cannot represent, " +
-					"so it cannot be edited here. It can be removed (send repeat: null) or replaced with repeats_rrule (v2) or over CalDAV."}
+					"so it cannot be edited here. It can be removed (send repeat: null) or replaced with repeats_rrule (v2)."}
 			}
 		}
 	}
@@ -105,7 +105,7 @@ func resolveIncomingRepeat(stored string, incoming *TaskRepeat, incomingRaw stri
 // again). Lowering, removing or changing the rule always goes through. It applies whether or
 // not the update also completes the task: a completion decrements from the stored rule anyway.
 //
-// A raw RRULE from CalDAV follows the same rule (isStaleRawCount).
+// A raw RRULE text follows the same rule (isStaleRawCount).
 // Not covered: an exhausted rule, which completion clears, so there is no stored COUNT to compare
 // against; a stale client re-setting it is accepted last-write-wins.
 func isStaleCount(incoming, projection *TaskRepeat) bool {
@@ -117,7 +117,7 @@ func isStaleCount(incoming, projection *TaskRepeat) bool {
 	return repeatsEqual(&echo, projection)
 }
 
-// isStaleRawCount is isStaleCount for raw RRULE text (CalDAV PUT): incoming equals the stored rule
+// isStaleRawCount is isStaleCount for raw RRULE text (v2 repeats_rrule, import, duplication): incoming equals the stored rule
 // in every part except COUNT, and its COUNT is higher than the stored remaining one. Both are
 // compared as parsed options, so parts the structured repeat cannot hold (DTSTART, BYEASTER)
 // count too; any other difference is a deliberate change and replaces the rule.

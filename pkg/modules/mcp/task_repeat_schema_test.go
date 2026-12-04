@@ -61,6 +61,12 @@ func TestTaskRepeatSchema_MCPTool(t *testing.T) {
 			assert.Contains(t, repeat.Properties["by_day"].Description, "2tu")
 			assert.Contains(t, repeat.Properties["count"].Description, "10000")
 
+			// The exact rule text is carried on create, full update and PATCH alike.
+			rule := spec.schema.Properties["repeats_rrule"]
+			require.NotNil(t, rule, "the tool takes repeats_rrule")
+			assert.NotEmpty(t, rule.Description)
+			assert.Contains(t, rule.Description, "null is treated as absent")
+
 			fromCompletion := spec.schema.Properties["repeats_from_current_date"]
 			require.NotNil(t, fromCompletion)
 			assert.Contains(t, fromCompletion.Description, "completed")

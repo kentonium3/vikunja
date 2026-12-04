@@ -128,7 +128,7 @@ func TestTaskInitialDue_ModelUnchanged(t *testing.T) {
 // since a read never fills it; and the write body reports the source only when there is a date.
 func TestTaskInitialDue_ReadJSON(t *testing.T) {
 	due := time.Date(2030, 1, 15, 14, 0, 0, 0, time.UTC)
-	raw, err := json.Marshal(&taskReadOneBody{TaskReadFields: projectTask(&models.Task{ID: 1, Title: "read", DueDate: due}, nil)})
+	raw, err := json.Marshal(&taskReadOneBody{Task: models.Task{ID: 1, Title: "read", DueDate: due}})
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), initialDueField)
 	assert.NotContains(t, string(raw), dueDateSourceField)

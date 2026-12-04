@@ -38,7 +38,7 @@ func TestResolveIncomingRepeat(t *testing.T) {
 		// Barred by rrulePolicyRejects: sub-daily with a BY* part.
 		rejected = "FREQ=HOURLY;BYHOUR=9"
 	)
-	readOnlyEdit := "can be removed (send repeat: null) or replaced with repeats_rrule (v2) or over CalDAV"
+	readOnlyEdit := "can be removed (send repeat: null) or replaced with repeats_rrule (v2)"
 
 	cases := []struct {
 		name        string
@@ -156,7 +156,7 @@ func TestResolveIncomingRepeat(t *testing.T) {
 			want:     repeatDecision{Repeats: "FREQ=DAILY;INTERVAL=1;COUNT=3"},
 		},
 
-		// The same stale-COUNT rule for raw RRULE text from CalDAV.
+		// The same stale-COUNT rule for raw RRULE text.
 		{
 			name:        "raw rule with a stale higher count keeps the stored count",
 			stored:      "FREQ=DAILY;INTERVAL=1;COUNT=2",
@@ -242,7 +242,7 @@ func TestResolveIncomingRepeat(t *testing.T) {
 			wantErr:  "Invalid until",
 		},
 
-		// Raw RRULE text from a trusted caller (CalDAV, duplication, import).
+		// Raw RRULE text from a trusted caller (duplication, import).
 		{
 			name:        "raw equal to the stored rule keeps it without validation",
 			stored:      rejected,
@@ -250,7 +250,7 @@ func TestResolveIncomingRepeat(t *testing.T) {
 			want:        repeatDecision{Repeats: rejected, Keep: true},
 		},
 		{
-			name:        "raw from CalDAV replaces the stored rule",
+			name:        "raw rule text replaces the stored rule",
 			stored:      simple,
 			incomingRaw: easter,
 			want:        repeatDecision{Repeats: easter},
@@ -302,12 +302,13 @@ func TestResolveIncomingRepeat(t *testing.T) {
 		})
 	}
 
-	t.Run("read-only refusal names both ways out", func(t *testing.T) {
+	t.Run("read-only refusal names both ways out (no CalDAV replacement)", func(t *testing.T) {
 		_, err := resolveIncomingRepeat(easter, &TaskRepeat{Freq: "yearly", Interval: 2}, "")
 		require.Error(t, err)
 		msg := err.(ErrInvalidData).Message
 		assert.Contains(t, msg, "repeat: null")
-		assert.Contains(t, msg, "CalDAV")
+		assert.Contains(t, msg, "repeats_rrule")
+		assert.NotContains(t, msg, "CalDAV")
 	})
 }
 
@@ -567,13 +568,13 @@ func TestTaskRepeatRuleTextWrites(t *testing.T) {
 		}
 	}
 
-	t.Run("no text with a raw rule (the CalDAV shape) behaves as before", func(t *testing.T) {
+	t.Run("no text with a raw rule (the import shape) behaves as before", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 		s := db.NewSession()
 		defer s.Close()
 		storeRepeats(t, s, weekly)
 
-		// The raw rule from a CalDAV client replaces the stored one ...
+		// The raw rule replaces the stored one ...
 		upd := &Task{ID: repeatingFixtureTask, Title: "caldav", Repeats: "INTERVAL=2;FREQ=DAILY"}
 		require.NoError(t, upd.Update(s, u))
 		assert.Equal(t, "INTERVAL=2;FREQ=DAILY", storedRepeats(t, s, repeatingFixtureTask), "stored verbatim")

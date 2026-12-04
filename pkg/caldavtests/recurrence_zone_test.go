@@ -52,6 +52,27 @@ func zoneTaskByUID(t *testing.T, uid string) *models.Task {
 	return task
 }
 
+// zoneSetRecurrence stores a rule through the application's write path, the way the v2 API's
+// repeats_rrule does. CalDAV never sets recurrence, so the series is established here.
+func zoneSetRecurrence(t *testing.T, uid, rule string) {
+	t.Helper()
+	task := zoneTaskByUID(t, uid)
+	task.RepeatsText = &rule
+	s := db.NewSession()
+	defer s.Close()
+	require.NoError(t, task.Update(s, &testuser15))
+	require.NoError(t, s.Commit())
+	assert.NotEmpty(t, zoneTaskByUID(t, uid).Repeats, "recurrence set through the application")
+}
+
+// zoneAssertRendered GETs the task and requires its VTODO to carry the full stored rule.
+func zoneAssertRendered(t *testing.T, e *echo.Echo, uid, rule string) {
+	t.Helper()
+	rec := caldavGET(t, e, "/dav/projects/36/"+uid+".ics")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "\nRRULE:"+rule+"\n", "the full rule renders before completion")
+}
+
 func zonePUT(t *testing.T, e *echo.Echo, uid, vtodo string) {
 	t.Helper()
 	rec := caldavPUT(t, e, "/dav/projects/36/"+uid+".ics", vtodo)
@@ -74,8 +95,10 @@ func TestRecurrenceZone_CalDAVCompletion(t *testing.T) {
 			e := setupTestEnv(t)
 			zoneSetCaldavUser(t, tc.zone)
 			const uid = "recurrence-zone-weekly"
-			zonePUT(t, e, uid, NewVTodo(uid, "weekly task").Due(due).Rrule("FREQ=WEEKLY;BYDAY=MO,WE,FR").Build())
-			zonePUT(t, e, uid, NewVTodo(uid, "weekly task").Due(due).Rrule("FREQ=WEEKLY;BYDAY=MO,WE,FR").Status("COMPLETED").Build())
+			zonePUT(t, e, uid, NewVTodo(uid, "weekly task").Due(due).Build())
+			zoneSetRecurrence(t, uid, "FREQ=WEEKLY;BYDAY=MO,WE,FR")
+			zoneAssertRendered(t, e, uid, "FREQ=WEEKLY;BYDAY=MO,WE,FR")
+			zonePUT(t, e, uid, NewVTodo(uid, "weekly task").Due(due).Status("COMPLETED").Build())
 
 			task := zoneTaskByUID(t, uid)
 			assert.False(t, task.Done, "reopened")
@@ -92,8 +115,10 @@ func TestRecurrenceZone_CalDAVGapSkip(t *testing.T) {
 	e := setupTestEnv(t)
 	zoneSetCaldavUser(t, "America/New_York")
 	const uid = "recurrence-zone-gap-skip"
-	zonePUT(t, e, uid, NewVTodo(uid, "daily 02:30").Due(due).Rrule("FREQ=DAILY;INTERVAL=1").Build())
-	zonePUT(t, e, uid, NewVTodo(uid, "daily 02:30").Due(due).Rrule("FREQ=DAILY;INTERVAL=1").Status("COMPLETED").Build())
+	zonePUT(t, e, uid, NewVTodo(uid, "daily 02:30").Due(due).Build())
+	zoneSetRecurrence(t, uid, "FREQ=DAILY;INTERVAL=1")
+	zoneAssertRendered(t, e, uid, "FREQ=DAILY;INTERVAL=1")
+	zonePUT(t, e, uid, NewVTodo(uid, "daily 02:30").Due(due).Status("COMPLETED").Build())
 
 	task := zoneTaskByUID(t, uid)
 	assert.False(t, task.Done, "reopened")

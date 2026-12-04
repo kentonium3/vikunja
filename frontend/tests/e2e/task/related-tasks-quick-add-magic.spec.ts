@@ -10,9 +10,6 @@ async function openRelatedTasksForm(page) {
 	await clickTaskAction(page, 'Add relation')
 	const input = page.locator('.task-relations .multiselect input').first()
 	await expect(input).toBeVisible()
-	const association = page.locator('.task-relations').getByRole('region', {name: 'Association', exact: true})
-	await expect(association).toBeVisible()
-	await association.getByRole('button', {name: 'Related', exact: true}).click()
 	return input
 }
 

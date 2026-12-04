@@ -40,14 +40,7 @@ test.describe('Subtask duplicate handling', () => {
 
 	})
 
-	test('shows subtask only once in each project list', async ({authenticatedPage: page, apiContext, userToken}) => {
-		// Named grouped-read positive control on the same shared-child fixture.
-		const response = await apiContext.get(`/api/v2/tasks/${subtask.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
-		expect(response.ok()).toBe(true)
-		const stored = await response.json()
-		expect(stored.relations.hierarchy).toEqual(expect.arrayContaining([parentA, parentB].map(parent =>
-			expect.objectContaining({other_task_id: parent.id, relation_kind: 'parenttask', role: 'parent'}))))
-		expect(stored.related_tasks.parenttask.map(parent => parent.id).sort()).toEqual([10, 11])
+	test('shows subtask only once in each project list', async ({authenticatedPage: page}) => {
 		await page.goto(`/projects/${projectA.id}/${viewA.id}`)
 		await expect(page.locator('.subtask-nested .task-link').filter({hasText: subtask.title})).toBeVisible()
 		await expect(page.locator('.tasks .task-link').filter({hasText: subtask.title})).toHaveCount(1)

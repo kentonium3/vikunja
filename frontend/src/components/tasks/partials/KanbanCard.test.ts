@@ -2,18 +2,17 @@ import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
 import {shallowMount, flushPromises} from '@vue/test-utils'
 import {createPinia, setActivePinia} from 'pinia'
 import {createRouter, createMemoryHistory} from 'vue-router'
-import {QueryClient, QueryObserver, VueQueryPlugin} from '@tanstack/vue-query'
+import {QueryClient, VueQueryPlugin} from '@tanstack/vue-query'
 import {createI18n} from 'vue-i18n'
 import type {Directive} from 'vue'
 
-import {normalizeTask, taskQuery, taskKeys, type TaskResponse} from '@/client/queries/tasks'
+import {normalizeTask, type TaskResponse} from '@/client/queries/tasks'
 import {ApiError} from '@/client/problem'
 import {formatDateLong} from '@/helpers/time/formatDate'
 import langEN from '@/i18n/lang/en.json'
 
 const sdk = vi.hoisted(() => ({
 	patchTasksRead: vi.fn(),
-	tasksRead: vi.fn(),
 	projectsList: vi.fn(async () => ({data: {items: [], total_pages: 1}})),
 }))
 
@@ -34,8 +33,6 @@ vi.mock('@/stores/auth', () => ({
 	useAuthStore: () => ({settings: {frontend_settings: frontendSettings}}),
 }))
 
-import {taskWriteBody} from '@/client/queries/taskMutations'
-import {kanbanKeys, normalizeBucket} from '@/client/queries/kanban'
 import KanbanCard from './KanbanCard.vue'
 
 class FakeIntersectionObserver {
@@ -117,7 +114,7 @@ const tooltip: Directive<HTMLElement, string | {content: string}> = {
 	},
 }
 
-function mountCard(task: TaskResponse, client = new QueryClient({defaultOptions: {queries: {retry: false}}})) {
+function mountCard(task: TaskResponse) {
 	const router = createRouter({
 		history: createMemoryHistory(),
 		routes: [{path: '/tasks/:id', name: 'task.detail', component: {render: () => null}}],
@@ -128,7 +125,7 @@ function mountCard(task: TaskResponse, client = new QueryClient({defaultOptions:
 			plugins: [
 				createPinia(),
 				router,
-				[VueQueryPlugin, {queryClient: client}],
+				[VueQueryPlugin, {queryClient: new QueryClient({defaultOptions: {queries: {retry: false}}})}],
 				createI18n({
 					legacy: false,
 					locale: 'en',
@@ -146,8 +143,6 @@ describe('KanbanCard', () => {
 	beforeEach(() => {
 		setActivePinia(createPinia())
 		sdk.patchTasksRead.mockReset()
-		sdk.tasksRead.mockReset()
-		sdk.tasksRead.mockImplementation(async ({path}) => ({data: {id: path.task, relations: {dependency: []}}}))
 		attachments.fetchAttachmentUrl.mockReset()
 		attachments.releaseAttachmentUrl.mockReset()
 		errorHandler.mockReset()
@@ -182,43 +177,6 @@ describe('KanbanCard', () => {
 		const wrapper = mountCard(taskWithCover)
 
 		expect(wrapper.find('[icon="history"]').exists()).toBe(false)
-	})
-
-	it.each([true, false])('Kanban done=%s waits for blocker discovery from a bucket without detail and active dependant refresh', async done => {
-		const client = new QueryClient({defaultOptions: {queries: {retry: false}}})
-		const blocker = normalizeTask({id: 1, project_id: 1, title: 'Hard prerequisite', done: !done})
-		client.setQueryData(kanbanKeys.board(1, 2), {buckets: [normalizeBucket({id: 3, tasks: [blocker]})], pages: {3: 2}})
-		const query = taskQuery(2, ['relation_state'] as never)
-		client.setQueryData(query.queryKey, {...{...normalizeTask({id: 2}), blocking_count: 4, is_blocked: true}})
-		const observer = new QueryObserver(client, {queryKey: query.queryKey, queryFn: query.queryFn, staleTime: Infinity})
-		const stop = observer.subscribe(() => {})
-		let discover!: (value: {data: object}) => void
-		let refresh!: (value: {data: object}) => void
-		const discovery = new Promise<{data: object}>(resolve => { discover = resolve })
-		const refreshed = new Promise<{data: object}>(resolve => { refresh = resolve })
-		sdk.tasksRead.mockImplementation(({path}) => path.task === 1 ? discovery : refreshed)
-		sdk.patchTasksRead.mockResolvedValue({data: {...blocker, done}})
-		const wrapper = mountCard(blocker, client)
-		try {
-			expect(client.getQueryData(taskKeys.detail(1))).toBeUndefined()
-			await wrapper.get('.task').trigger('click', {ctrlKey: true})
-			await flushPromises()
-			expect(sdk.tasksRead).toHaveBeenCalledWith(expect.objectContaining({path: {task: 1}}))
-			expect(sdk.patchTasksRead).not.toHaveBeenCalled()
-			discover({data: {id: 1, relations: {dependency: [{other_task_id: 2, role: 'dependant', strength: 'hard', relation_kind: 'blocking'}]}}})
-			await flushPromises()
-			expect(sdk.patchTasksRead).toHaveBeenCalledWith({path: {task: 1}, body: Object.entries(taskWriteBody({...blocker, done})).map(([field, value]) => ({op: 'add', path: `/${field}`, value})), throwOnError: false})
-			expect(sdk.tasksRead).toHaveBeenCalledWith(expect.objectContaining({path: {task: 2}, query: {expand: ['relation_state']}}))
-			expect(client.getQueryData(query.queryKey)).toMatchObject({blocking_count: 4, is_blocked: true})
-			expect(wrapper.classes()).not.toContain('draggable')
-			refresh({data: {id: 2, blocking_count: done ? 0 : 7, is_blocked: !done}})
-			await flushPromises()
-			expect(client.getQueryData(query.queryKey)).toMatchObject({blocking_count: done ? 0 : 7, is_blocked: !done})
-			expect(wrapper.classes()).toContain('draggable')
-		} finally {
-			discover({data: {id: 1, relations: {dependency: []}}}); refresh({data: {id: 2}})
-			await flushPromises(); wrapper.unmount(); stop(); client.clear()
-		}
 	})
 
 	it('does not load the cover while the card is off screen', async () => {

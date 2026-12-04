@@ -2,7 +2,7 @@ import {queryOptions, type QueryKey} from '@tanstack/vue-query'
 import {projectTasksList, projectViewTasksList, tasksList, tasksRead} from '@/client/generated'
 import type {
 	Label,
-	PaginatedTaskReadModel,
+	PaginatedTask,
 	Task,
 	TaskAttachment,
 	TaskReadOneBody,
@@ -14,7 +14,6 @@ import type {
 import {fetchAllPages} from './fetchAllPages'
 import {normalizePageNumber, type Paginated} from './pagination'
 import {queryClient} from '@/client/queryClient'
-import {assertClientRequestContext, type ClientRequestContext} from '@/client/requestContext'
 
 export type TaskFilterParams = Omit<NonNullable<TasksListData['query']>, 'format' | 'page'>
 export type TaskExpansion = NonNullable<NonNullable<TasksReadData['query']>['expand']>
@@ -46,8 +45,7 @@ export type TaskResponse = Omit<TaskReadOneBody,
 	'reminders' |
 	'attachments' |
 	'related_tasks' |
-	'reactions' |
-	'relations'
+	'reactions'
 > & {
 	id: number
 	title: string
@@ -69,11 +67,10 @@ export type TaskResponse = Omit<TaskReadOneBody,
 	reminders: TaskReminder[]
 	attachments: TaskAttachment[]
 	related_tasks: Record<string, TaskResponse[]>
-	relations?: TaskReadOneBody['relations']
 	reactions: Record<string, User[]>
 }
 
-export type PaginatedTaskResponse = Omit<PaginatedTaskReadModel, keyof Paginated<unknown>> & Paginated<TaskResponse>
+export type PaginatedTaskResponse = Omit<PaginatedTask, keyof Paginated<unknown>> & Paginated<TaskResponse>
 
 export function getDefaultTaskFilterParams(): TaskFilterParams {
 	return {
@@ -125,7 +122,7 @@ export function normalizeTask(task: Task): TaskResponse {
 	}
 }
 
-function normalizeTaskList(page: PaginatedTaskReadModel): PaginatedTaskResponse {
+function normalizeTaskList(page: PaginatedTask): PaginatedTaskResponse {
 	return {
 		...page,
 		items: (page.items ?? []).map(normalizeTask),
@@ -173,10 +170,11 @@ async function fetchTaskList(
 export function taskQuery(id: number, expand: TaskExpansion = []) {
 	return queryOptions({
 		queryKey: taskKeys.detail(id, expand),
-		queryFn: async ({signal, client, queryKey}) => {
-			const {data} = await tasksRead({path: {task: id}, query: {expand}, signal})
-			return normalizeTask(preserveTaskProjections(client.getQueryData<TaskResponse>(queryKey), data))
-		},
+		queryFn: async ({signal}) => normalizeTask((await tasksRead({
+			path: {task: id},
+			query: {expand},
+			signal,
+		})).data),
 		enabled: id > 0,
 	})
 }
@@ -200,42 +198,4 @@ export function allTasksQuery(scope: TaskScope) {
 			async page => normalizeTaskList(await fetchTaskList(scope, page, signal)),
 		),
 	})
-}
-
-type TaskProjectionInput = Task & Partial<Pick<TaskReadOneBody, 'relations' | 'blocking_count' | 'is_blocked'>>
-
-// Absence means not loaded; explicit empty relations and zero/false replace loaded values.
-function preserveTaskProjections(previous: TaskProjectionInput | undefined, incoming: TaskProjectionInput): TaskProjectionInput {
-	const merged = {...incoming}
-	for (const field of ['relations', 'blocking_count', 'is_blocked'] as const) {
-		if (incoming[field] === undefined && previous?.[field] !== undefined) {
-			Object.assign(merged, {[field]: previous[field]})
-		}
-	}
-	return merged
-}
-
-export async function discoverTaskDependants(blockerID: number, request: ClientRequestContext) {
-	assertClientRequestContext(request)
-	// Each discovery owns its read: observer cancellation and sibling mutations must
-	// neither cancel it nor substitute cached projections for the server response.
-	let blocker: TaskResponse
-	try {
-		const {data} = await tasksRead({path: {task: blockerID}, query: {expand: []}})
-		assertClientRequestContext(request)
-		if (data.relations === undefined) throw new Error('Task relation discovery is missing relations')
-		blocker = normalizeTask(data)
-	} catch (cause) {
-		assertClientRequestContext(request)
-		throw cause
-	}
-	assertClientRequestContext(request)
-	return {blocker, blockerID, dependantIDs: hardDependantIDs(blocker)}
-}
-
-function hardDependantIDs(blocker: TaskResponse): number[] {
-	return [...new Set((blocker.relations?.dependency ?? [])
-		.filter(relation => relation.role === 'dependant' && relation.strength === 'hard')
-		.map(relation => relation.other_task_id)
-		.filter((id): id is number => typeof id === 'number'))]
 }

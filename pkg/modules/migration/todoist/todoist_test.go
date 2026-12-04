@@ -18,6 +18,7 @@ package todoist
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,12 +26,9 @@ import (
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
-	"code.vikunja.io/api/pkg/db"
-	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/migration"
-	"code.vikunja.io/api/pkg/user"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,9 +54,8 @@ func TestConvertTodoistToVikunja(t *testing.T) {
 	require.NoError(t, err)
 
 	// Serve the attachment from a local test server so the test does not depend
-	// on an external host being reachable. The SSRF-safe client used by
-	// migration.DownloadFile rejects non-routable IPs by default, so allow them
-	// for the duration of this test.
+	// on an external host being reachable. The SSRF-safe client rejects
+	// non-routable IPs by default, so allow them for the duration of this test.
 	prevAllowNonRoutable := config.OutgoingRequestsAllowNonRoutableIPs.GetBool()
 	config.OutgoingRequestsAllowNonRoutableIPs.Set("true")
 	t.Cleanup(func() {
@@ -582,11 +579,8 @@ func TestConvertTodoistToVikunja(t *testing.T) {
 									Name: "file.md",
 									Mime: "text/plain",
 									// Size from content, not API metadata (GHSA-qh78-rvg3-cv54 defense-in-depth).
-									Size:        uint64(len(exampleFile)),
-									Created:     time1,
-									FileContent: exampleFile,
+									Size: uint64(len(exampleFile)),
 								},
-								Created: time1,
 							},
 						},
 					},
@@ -648,13 +642,25 @@ func TestConvertTodoistToVikunja(t *testing.T) {
 		},
 	}
 
+	spool, err := migration.NewSpooledFiles()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = spool.Close() })
+
 	doneItems := make(map[string]*doneItem)
-	hierachie, err := convertTodoistToVikunja(testSync, doneItems)
+	hierachie, err := convertTodoistToVikunja(testSync, doneItems, spool)
 	require.NoError(t, err)
 	assert.NotNil(t, hierachie)
 	if diff, equal := messagediff.PrettyDiff(hierachie, expectedHierachie); !equal {
 		t.Errorf("converted todoist data = %v, want %v, diff: %v", hierachie, expectedHierachie, diff)
 	}
+
+	file, _, err := spool.OpenAttachment(hierachie[2].Tasks[4].Attachments[0])
+	require.NoError(t, err)
+	require.NotNil(t, file)
+	defer file.Close()
+	content, err := io.ReadAll(file)
+	require.NoError(t, err)
+	assert.Equal(t, exampleFile, content)
 }
 
 func TestConvertTodoistToVikunjaWithBrokenAttachment(t *testing.T) {
@@ -689,7 +695,97 @@ func TestConvertTodoistToVikunjaWithBrokenAttachment(t *testing.T) {
 		},
 	}
 
-	hierachie, err := convertTodoistToVikunja(testSync, make(map[string]*doneItem))
+	hierachie, err := convertTodoistToVikunja(testSync, make(map[string]*doneItem), nil)
+	require.NoError(t, err)
+	require.Len(t, hierachie, 2)
+	require.Len(t, hierachie[1].Tasks, 1)
+	assert.Empty(t, hierachie[1].Tasks[0].Attachments)
+	assert.Equal(t, "Lorem Ipsum dolor sit amet", hierachie[1].Tasks[0].Description)
+}
+
+func TestConvertTodoistToVikunjaFailsOnSpoolError(t *testing.T) {
+	testSync := &sync{
+		Projects: []*project{
+			{
+				ID:   "396936926",
+				Name: "Project1",
+			},
+		},
+		Items: []*item{
+			{
+				ID:        "400000001",
+				ProjectID: "396936926",
+				Content:   "Task1",
+			},
+		},
+		Notes: []*note{
+			{
+				ID:      "101478",
+				ItemID:  "400000001",
+				Content: "Lorem Ipsum dolor sit amet",
+				FileAttachment: &fileAttachment{
+					FileName:    "file.txt",
+					FileType:    "text/plain",
+					FileURL:     "https://example.com/file.txt",
+					UploadState: "completed",
+				},
+			},
+		},
+	}
+	spool, err := migration.NewSpooledFiles()
+	require.NoError(t, err)
+	require.NoError(t, spool.Close())
+
+	_, err = convertTodoistToVikunja(testSync, make(map[string]*doneItem), spool)
+	assert.True(t, migration.IsErrSpoolFailed(err), "got %v", err)
+}
+
+func TestConvertTodoistToVikunjaSkipsFailedDownload(t *testing.T) {
+	prevAllowNonRoutable := config.OutgoingRequestsAllowNonRoutableIPs.GetBool()
+	config.OutgoingRequestsAllowNonRoutableIPs.Set("true")
+	t.Cleanup(func() {
+		config.OutgoingRequestsAllowNonRoutableIPs.Set(prevAllowNonRoutable)
+	})
+	attachmentServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(attachmentServer.Close)
+
+	testSync := &sync{
+		Projects: []*project{
+			{
+				ID:   "396936926",
+				Name: "Project1",
+			},
+		},
+		Items: []*item{
+			{
+				ID:        "400000001",
+				ProjectID: "396936926",
+				Content:   "Task1",
+			},
+		},
+		Notes: []*note{
+			{
+				ID:      "101478",
+				ItemID:  "400000001",
+				Content: "Lorem Ipsum dolor sit amet",
+				FileAttachment: &fileAttachment{
+					FileName:    "file.txt",
+					FileType:    "text/plain",
+					FileURL:     attachmentServer.URL + "/file.txt",
+					UploadState: "completed",
+				},
+			},
+		},
+	}
+	spool, err := migration.NewSpooledFiles()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, spool.Close())
+	})
+
+	hierachie, err := convertTodoistToVikunja(testSync, make(map[string]*doneItem), spool)
 	require.NoError(t, err)
 	require.Len(t, hierachie, 2)
 	require.Len(t, hierachie[1].Tasks, 1)
@@ -714,7 +810,7 @@ func TestConvertTodoistToVikunjaPreservesDescriptions(t *testing.T) {
 		]
 	}`), testSync))
 
-	hierachie, err := convertTodoistToVikunja(testSync, make(map[string]*doneItem))
+	hierachie, err := convertTodoistToVikunja(testSync, make(map[string]*doneItem), nil)
 	require.NoError(t, err)
 	require.Len(t, hierachie, 2)
 	require.Len(t, hierachie[1].Tasks, 3)
@@ -878,46 +974,5 @@ func TestTodoistDueStringToRRule(t *testing.T) {
 			result := todoistDueStringToRRule(tc.dueString, tc.lang)
 			assert.Equal(t, tc.expected, result)
 		})
-	}
-}
-
-func TestTodoistWriterCompatibility(t *testing.T) {
-	config.InitDefaultConfig()
-	files.InitTests()
-	user.InitTests()
-	models.SetupTests()
-	events.Fake()
-	db.LoadAndAssertFixtures(t)
-	u := &user.User{ID: 1}
-
-	input := &sync{}
-	require.NoError(t, json.Unmarshal([]byte(`{"projects":[{"id":"100","name":"Writer hierarchy"}],"items":[{"id":"10","project_id":"100","content":"Parent"},{"id":"20","parent_id":"10","project_id":"100","content":"Child"}]}`), input))
-	structure, err := convertTodoistToVikunja(input, nil)
-	require.NoError(t, err)
-	require.Len(t, structure, 2)
-	require.Len(t, structure[1].Tasks, 1)
-	parent := &structure[1].Tasks[0].Task
-	require.Len(t, parent.RelatedTasks[models.RelationKindSubtask], 1)
-	child := parent.RelatedTasks[models.RelationKindSubtask][0]
-	// Preservation control: actual Todoist conversion writes parent -> child subtask.
-	assert.Equal(t, "Parent", parent.Title)
-	assert.Equal(t, "Child", child.Title)
-
-	require.NoError(t, migration.InsertFromStructure(structure, u))
-	s := db.NewSession()
-	defer s.Close()
-	for _, edge := range []struct {
-		from, to *models.Task
-		kind     models.RelationKind
-		role     models.RelationRole
-	}{
-		{parent, child, models.RelationKindSubtask, "child"},
-		{child, parent, models.RelationKindParenttask, "parent"},
-	} {
-		// Preservation control: both original stored directions survive the actual import.
-		db.AssertExists(t, "task_relations", map[string]interface{}{"task_id": edge.from.ID, "other_task_id": edge.to.ID, "relation_kind": edge.kind}, false)
-		read := &models.Task{ID: edge.from.ID}
-		require.NoError(t, read.ReadOne(s, u))
-		assert.Equal(t, []models.TaskRelationReference{{OtherTaskID: edge.to.ID, Kind: edge.kind, Role: edge.role}}, models.GroupTaskRelations(read.RelatedTasks).Hierarchy)
 	}
 }

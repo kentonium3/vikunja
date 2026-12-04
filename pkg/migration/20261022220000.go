@@ -78,7 +78,13 @@ const (
 	repeatModeFromCurrentDate20261022220000 = 2
 
 	rruleBatchSize20261022220000 = 500
-	rruleTmpTable20261022220000  = "tasks_rrule_tmp"
+
+	// SQLite before 3.32 binds at most 999 variables per statement. A backup row binds
+	// taskRepeatBackupColumns20261022220000 of them, so a conversion page is inserted in
+	// sub-batches of at most this many rows, on every engine.
+	taskRepeatBackupColumns20261022220000 = 3
+	rruleBackupInsertRows20261022220000   = 999 / taskRepeatBackupColumns20261022220000
+	rruleTmpTable20261022220000           = "tasks_rrule_tmp"
 )
 
 // testFailAfter20261022220000 names a point at which the migration returns an error,
@@ -283,8 +289,12 @@ func convertLegacyRepeats20261022220000(tx *xorm.Engine) error {
 		if _, err := tx.In("id", ids).Delete(&taskRepeatBackup20261022220000{}); err != nil {
 			return fmt.Errorf("could not clear the backup page: %w", err)
 		}
-		if _, err := tx.Insert(&backup); err != nil {
-			return fmt.Errorf("could not back up legacy repeats: %w", err)
+		for start := 0; start < len(backup); start += rruleBackupInsertRows20261022220000 {
+			end := min(start+rruleBackupInsertRows20261022220000, len(backup))
+			chunk := backup[start:end]
+			if _, err := tx.Insert(&chunk); err != nil {
+				return fmt.Errorf("could not back up legacy repeats: %w", err)
+			}
 		}
 		if err := failpoint20261022220000("after-backup-page"); err != nil {
 			return err

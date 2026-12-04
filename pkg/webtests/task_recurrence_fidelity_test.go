@@ -70,7 +70,8 @@ func TestTaskRecurrenceFidelity(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodPatch, taskPathV2, `{"repeat":{"freq":"yearly","interval":2}}`, token, mergePatch)
 		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), readOnlyMessage)
-		assert.Contains(t, rec.Body.String(), "CalDAV")
+		assert.Contains(t, rec.Body.String(), "repeats_rrule")
+		assert.NotContains(t, rec.Body.String(), "CalDAV")
 		assert.Equal(t, easterRule, storedRule(t, 1), "a refused write leaves the rule alone")
 	})
 

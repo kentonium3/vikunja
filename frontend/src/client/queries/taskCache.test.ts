@@ -37,7 +37,7 @@ describe('task cache reconciliation', () => {
 		const list = taskKeys.list({project: 1})
 		const board = kanbanKeys.board(1, 8)
 		client.setQueryData(list, {items: [task], total: 4, page: 1, per_page: 25, total_pages: 1})
-		client.setQueryData(board, {buckets: [normalizeBucket({id: 5, count: 7, tasks: [task]})], pages: {5: 2}})
+		client.setQueryData(board, {buckets: [normalizeBucket({id: 5, count: 7, tasks: [task]})]})
 		removeTaskEverywhere(client, 3)
 		expect(client.getQueryData<PaginatedTaskResponse>(list)?.total).toBe(3)
 		expect(client.getQueryData<BoardData>(board)?.buckets[0].count).toBe(6)
@@ -52,7 +52,7 @@ describe('task cache reconciliation', () => {
 		const keys = [all, list, board, detail]
 		client.setQueryData(all, [other])
 		client.setQueryData(list, {items: [other], total: 1})
-		client.setQueryData(board, {buckets: [normalizeBucket({id: 3, count: 1, tasks: [other]})], pages: {3: 1}})
+		client.setQueryData(board, {buckets: [normalizeBucket({id: 3, count: 1, tasks: [other]})]})
 		client.setQueryData(detail, other)
 		await client.invalidateQueries({queryKey: list, refetchType: 'none'})
 		const before = keys.map(key => client.getQueryState(key)?.dataUpdateCount)
@@ -96,7 +96,6 @@ describe('task cache reconciliation', () => {
 		client.setQueryData(list, {items: [parent, child], total: 2})
 		client.setQueryData(board, {
 			buckets: [normalizeBucket({id: 3, count: 2, tasks: [parent, child]})],
-			pages: {3: 1},
 		})
 		replaceTaskEverywhere(client, {id: 2, project_id: 2})
 		const moved = normalizeTask({id: 2, project_id: 2, title: 'child'})
@@ -104,7 +103,6 @@ describe('task cache reconciliation', () => {
 		expect(client.getQueryData<PaginatedTaskResponse>(list)).toEqual({items: [kept], total: 1})
 		expect(client.getQueryData<BoardData>(board)).toEqual({
 			buckets: [normalizeBucket({id: 3, count: 1, tasks: [kept]})],
-			pages: {3: 1},
 		})
 	})
 	it('updates a parent and its subtask one after the other without recursing forever', () => {
@@ -129,7 +127,6 @@ describe('task cache reconciliation', () => {
 		const otherBoard = kanbanKeys.board(1, 5)
 		const seed = (): BoardData => ({
 			buckets: [normalizeBucket({id: 3, count: 9, tasks: [parent, dragged]})],
-			pages: {3: 1},
 		})
 		client.setQueryData(source, seed())
 		client.setQueryData(otherBoard, seed())
@@ -219,10 +216,6 @@ describe('task cache reconciliation', () => {
 					tasks: [],
 				}),
 			],
-			pages: {
-				3: 1,
-				4: 1,
-			},
 		})
 		insertTaskIntoBoards(client, {
 			id: 9,
@@ -241,25 +234,5 @@ describe('task cache reconciliation', () => {
 				ids: [9],
 			},
 		])
-	})
-})
-
-describe('projection-preserving write merges', () => {
-	it('preserves omitted projections in detail and every loaded Kanban page, then accepts explicit empty/zero/false', () => {
-		const client = new QueryClient()
-		const relations = {hierarchy: [], dependency: [{other_task_id: 7, role: 'prerequisite', strength: 'hard', relation_kind: 'blocked'}], association: [], duplication: [], lineage: []}
-		const task = normalizeTask({...{id: 1, project_id: 1, relations, blocking_count: 2, is_blocked: true}})
-		const key = kanbanKeys.board(1, 2)
-		client.setQueryData(taskKeys.detail(1), task)
-		client.setQueryData(key, {buckets: [normalizeBucket({id: 3, count: 30, tasks: [task, {id: 30, title: 'loaded second page'}]})], pages: {3: 2}})
-		replaceTaskEverywhere(client, {id: 1, title: 'write omits computed fields'})
-		expect(client.getQueryData(taskKeys.detail(1))).toMatchObject({relations, blocking_count: 2, is_blocked: true})
-		expect(client.getQueryData<BoardData>(key)?.buckets[0].tasks[0]).toMatchObject({relations, blocking_count: 2, is_blocked: true})
-		expect(client.getQueryData<BoardData>(key)?.buckets[0].tasks[1].id).toBe(30)
-		expect(client.getQueryData<BoardData>(key)?.pages).toEqual({3: 2})
-		replaceTaskEverywhere(client, {...{id: 1, relations: {...relations, dependency: []}, blocking_count: 0, is_blocked: false}})
-		expect(client.getQueryData(taskKeys.detail(1))).toMatchObject({relations: {dependency: []}, blocking_count: 0, is_blocked: false})
-		expect(client.getQueryData<BoardData>(key)?.buckets[0].tasks[0]).toMatchObject({relations: {dependency: []}, blocking_count: 0, is_blocked: false})
-		client.clear()
 	})
 })
