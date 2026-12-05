@@ -642,51 +642,16 @@ func decodeFixture(t *testing.T, family string, history historyKind) (statements
 	return statements, ids, blob
 }
 
-// dropEverything empties the test database without relying on the schema it holds.
-func dropEverything(t *testing.T, x *xorm.Engine) {
-	t.Helper()
-	switch x.Dialect().URI().DBType {
-	case schemas.POSTGRES:
-		_, err := x.Exec("DROP SCHEMA public CASCADE")
-		require.NoError(t, err)
-		_, err = x.Exec("CREATE SCHEMA public")
-		require.NoError(t, err)
-		return
-	case schemas.SQLITE:
-		rows, err := x.QueryString("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-		require.NoError(t, err)
-		for _, r := range rows {
-			_, err := x.Exec("DROP TABLE IF EXISTS `" + r["name"] + "`")
-			require.NoError(t, err)
-		}
-	default:
-		rows, err := x.QueryString("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE()")
-		require.NoError(t, err)
-		for _, r := range rows {
-			name := r["name"]
-			if name == "" {
-				name = r["NAME"]
-			}
-			if name == "" {
-				name = r["TABLE_NAME"]
-			}
-			require.NotEmpty(t, name)
-			_, err := x.Exec("DROP TABLE IF EXISTS `" + name + "`")
-			require.NoError(t, err)
-		}
-	}
-}
-
-// restoreHistory independently restores one manufactured history: it empties the database,
+// restoreHistory independently restores one manufactured history: it uses a fresh isolated database,
 // replays the blob's DDL and records the blob's migration IDs. Fresh is the empty database.
 func restoreHistory(t *testing.T, x *xorm.Engine, history historyKind) (ids []string, blob fixtureBlob) {
 	t.Helper()
-	dropEverything(t, x)
 	if history == historyFresh {
 		return nil, fixtureBlob{}
 	}
 	statements, ids, blob := decodeFixture(t, fixtureFamily(t, x), history)
 	for i, s := range statements {
+		require.NotRegexp(t, wp04DestructiveSQL, s, "fixture statement %d", i)
 		_, err := x.Exec(s)
 		require.NoError(t, err, "fixture statement %d: %.120s", i, s)
 	}

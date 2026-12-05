@@ -62,8 +62,12 @@ func getenvWP04(key string) string { return os.Getenv(key) }
 
 func historiesEngine(t *testing.T) *xorm.Engine {
 	t.Helper()
-	x, err := db.CreateTestEngine()
+	// Hold the shared test-database lock used by all test packages for this run.
+	// WP04 performs no writes to the shared database: only CREATE/DROP DATABASE
+	// for its allocated names goes through the guarded administrative path.
+	shared, err := db.CreateTestEngine()
 	require.NoError(t, err)
+	x := isolatedHistoriesEngine(t, shared)
 	if os.Getenv("VIKUNJA_TESTS_USE_CONFIG") != "1" {
 		config.InitDefaultConfig()
 	}
@@ -72,7 +76,6 @@ func historiesEngine(t *testing.T) *xorm.Engine {
 	t.Cleanup(func() { config.ServiceTimeZone.Set(prev) })
 	version := engineVersion(t, x)
 	versionGate(t, version)
-	t.Cleanup(func() { dropEverything(t, x) })
 	return x
 }
 
@@ -503,9 +506,10 @@ func idsOf(tasks []*models.Task) []int64 {
 
 // readRecord executes the application read of a saved filter, project view or bucket
 // configuration as the reader user, exactly as the API does through TaskCollection.
-func readRecord(t *testing.T, r recordSeed) readOutcome {
+func readRecord(t *testing.T, x *xorm.Engine, r recordSeed) readOutcome {
 	t.Helper()
-	s := db.NewSession()
+	s := x.NewSession()
+	require.NoError(t, s.Begin())
 	defer s.Close()
 	u, err := user.GetUserByID(s, datasetReaderUser)
 	require.NoError(t, err)
@@ -536,14 +540,14 @@ func readRecord(t *testing.T, r recordSeed) readOutcome {
 // assertReads performs every relevant application read, asserts the ones the record must
 // satisfy and records the observed success or failure of the others, with the exact error and
 // an operator-visible repair entry only for a read that failed.
-func assertReads(t *testing.T, ds *dataset, stage string) {
+func assertReads(t *testing.T, x *xorm.Engine, ds *dataset, stage string) {
 	t.Helper()
 	readBulk := map[int64]bool{bulkSavedFilterID: true, bulkSavedFilterID + bulkRows - 1: true}
 	for _, r := range ds.records {
 		if r.Bulk && !readBulk[r.ID] {
 			continue
 		}
-		out := readRecord(t, r)
+		out := readRecord(t, x, r)
 		label := fmt.Sprintf("%s %d", r.Surface, r.ID)
 		switch {
 		case r.Want != nil:
@@ -846,7 +850,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			second := postState(t, x)
 			assert.Equal(t, afterFirst, second, "state after the second startup")
 			assertIntegrity(t, x)
-			assertApplicationTask(t, appTask)
+			assertApplicationTask(t, x, appTask)
 		})
 	})
 
@@ -872,7 +876,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assertConversionLog(t, lg, ds)
 			processed := fmt.Sprintf("RRULE migration: %d legacy-repeat task(s) processed", len(ds.eligible()))
 			assert.Contains(t, lg.text(), processed)
-			assertReads(t, ds, "startup_1")
+			assertReads(t, x, ds, "startup_1")
 			afterFirst = postState(t, x)
 		})
 		t.Run("startup_2", func(t *testing.T) {
@@ -883,7 +887,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Empty(t, lg.lines("Repeat filter migration:"), "no filter replay")
 			assert.Equal(t, afterFirst, postState(t, x), "state after the second startup")
 			assertIntegrity(t, x)
-			assertReads(t, ds, "startup_2")
+			assertReads(t, x, ds, "startup_2")
 		})
 	})
 
@@ -945,7 +949,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			}
 			assertRecords(t, x, ds, false)
 			assertIntegrity(t, x)
-			assertReads(t, ds, "startup_1")
+			assertReads(t, x, ds, "startup_1")
 			afterFirst = post
 		})
 		t.Run("startup_2", func(t *testing.T) {
@@ -956,7 +960,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Empty(t, lg.lines("Repeat filter migration:"))
 			assert.Equal(t, afterFirst, postState(t, x), "state after the second startup")
 			assertIntegrity(t, x)
-			assertReads(t, ds, "startup_2")
+			assertReads(t, x, ds, "startup_2")
 		})
 	})
 
@@ -973,6 +977,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 		refProcessed := refLog.lines("RRULE migration: ")
 
 		// The interrupted run, on a fresh independent restore.
+		x = historiesEngine(t)
 		pre := prepareHistory(t, x, ds)
 		eligible := ds.eligible()
 		require.Greater(t, len(eligible), rruleBatchSize20261022220000)
@@ -1046,7 +1051,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 		assertConversionLog(t, retryLog, ds)
 		assert.Equal(t, normaliseTimes(refSummary), normaliseTimes(retryLog.lines("Repeat filter migration: ")), "filter summary and warnings equal the uninterrupted run")
 		assert.Equal(t, normaliseTimes(refProcessed), normaliseTimes(retryLog.lines("RRULE migration: ")), "conversion summary equals the uninterrupted run")
-		assertReads(t, ds, "retry")
+		assertReads(t, x, ds, "retry")
 
 		// Second successful startup stays stable.
 		secondLog := captureStartupLog(t)
@@ -1079,10 +1084,11 @@ type appTaskIdentity struct {
 
 // assertApplicationTask reads the recurring task completed on the fresh database back
 // through the application and requires its rule and advanced due date.
-func assertApplicationTask(t *testing.T, id appTaskIdentity) {
+func assertApplicationTask(t *testing.T, x *xorm.Engine, id appTaskIdentity) {
 	t.Helper()
 	require.NotZero(t, id.TaskID, "startup_1 must have created the task")
-	s := db.NewSession()
+	s := x.NewSession()
+	require.NoError(t, s.Begin())
 	defer s.Close()
 	u, err := user.GetUserByID(s, 1)
 	require.NoError(t, err)
@@ -1105,7 +1111,8 @@ func exerciseApplication(t *testing.T, x *xorm.Engine) appTaskIdentity {
 	_, err := x.Exec("INSERT INTO users (id, username, email, timezone, created, updated) VALUES (?, ?, ?, ?, ?, ?)", 1, "wp04-fresh", "wp04-fresh@example.com", "UTC", now, now)
 	require.NoError(t, err)
 
-	s := db.NewSession()
+	s := x.NewSession()
+	require.NoError(t, s.Begin())
 	defer s.Close()
 	u, err := user.GetUserByID(s, 1)
 	require.NoError(t, err)
