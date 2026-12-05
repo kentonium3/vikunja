@@ -2770,6 +2770,118 @@ export type TaskCommentReadBody = {
     readonly updated?: string;
 };
 
+export type TaskCompletionExpected = {
+    /**
+     * The complete HTML description, checklist included; empty string when none.
+     */
+    description: string;
+    /**
+     * Whether the task is done.
+     */
+    done: boolean;
+    /**
+     * The done timestamp; the zero timestamp when unset.
+     */
+    done_at: string;
+    /**
+     * The due date; the zero timestamp when unset.
+     */
+    due_date: string;
+    /**
+     * The end date; the zero timestamp when unset.
+     */
+    end_date: string;
+    /**
+     * The project the task was in. Guards the context; a restore never moves the task.
+     */
+    project_id: number;
+    /**
+     * All reminders; an empty array when none.
+     */
+    reminders: Array<TaskCompletionReminder>;
+    /**
+     * The stored from-current-date policy.
+     */
+    repeats_from_current_date: boolean;
+    /**
+     * The exact stored recurrence rule text, DTSTART and COUNT included; empty when the task no longer repeats.
+     */
+    repeats_rrule: string;
+    /**
+     * The start date; the zero timestamp when unset.
+     */
+    start_date: string;
+};
+
+export type TaskCompletionRecord = {
+    /**
+     * The persisted state the completion left; the restore is refused if the task differs now.
+     */
+    expected: TaskCompletionExpected;
+    /**
+     * The open occurrence the server completed, as found under the write lock before completion.
+     */
+    restore: TaskCompletionRestoreState;
+    /**
+     * The task the completion was recorded for; must equal the task in the URL.
+     */
+    task_id: number;
+};
+
+export type TaskCompletionReminder = {
+    /**
+     * Seconds relative to relative_to; negative is before.
+     */
+    relative_period: number;
+    /**
+     * The date the period is relative to (due_date, start_date, end_date), or empty for an absolute reminder.
+     */
+    relative_to: string;
+    /**
+     * When the reminder fires; the zero timestamp for a relative reminder that has no base date.
+     */
+    reminder: string;
+};
+
+export type TaskCompletionRestoreState = {
+    /**
+     * The complete HTML description, checklist included; empty string when none.
+     */
+    description: string;
+    /**
+     * Whether the task is done.
+     */
+    done: boolean;
+    /**
+     * The done timestamp; the zero timestamp when unset.
+     */
+    done_at: string;
+    /**
+     * The due date; the zero timestamp when unset.
+     */
+    due_date: string;
+    /**
+     * The end date; the zero timestamp when unset.
+     */
+    end_date: string;
+    /**
+     * All reminders; an empty array when none.
+     */
+    reminders: Array<TaskCompletionReminder>;
+    /**
+     * The stored from-current-date policy.
+     */
+    repeats_from_current_date: boolean;
+    /**
+     * The exact stored recurrence rule text, DTSTART and COUNT included; empty when the task no longer repeats.
+     */
+    repeats_rrule: string;
+    /**
+     * The start date; the zero timestamp when unset.
+     */
+    start_date: string;
+};
+
 export type TaskCreateBody = {
     /**
      * A URL to the JSON Schema for this object.
@@ -3232,6 +3344,10 @@ export type TaskWriteBody = {
      * The task's first 50 comments. Only present when requested via the comments expand option.
      */
     readonly comments?: Array<TaskComment> | null;
+    /**
+     * Present only when this write completed a recurring task. Send it back unchanged as completion_restore on PATCH to undo that one completion.
+     */
+    readonly completion_undo?: TaskCompletionRecord;
     /**
      * The id of the attachment used as this task's cover image, or 0 for none.
      */
@@ -5927,6 +6043,10 @@ export type TaskReadOneBodyWritable = {
      * The bucket the task is in. Only populated when the task is accessed via a view with buckets. To move a task between buckets, the new bucket must be in the same view as the old one.
      */
     bucket_id?: number;
+    /**
+     * The completion_undo record of the completion to undo, unchanged. Restores that occurrence (dates, reminders, checklist, exact recurrence rule, done timestamp) only while the task is still as the completion left it; otherwise 409 with code 4043 and nothing changes. Needs write access.
+     */
+    completion_restore?: TaskCompletionRecord;
     /**
      * The id of the attachment used as this task's cover image, or 0 for none.
      */
@@ -11070,9 +11190,17 @@ export type PatchTasksReadData = {
 
 export type PatchTasksReadErrors = {
     /**
-     * Error
+     * Conflict
      */
-    default: VikunjaErrorModel;
+    409: VikunjaErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: VikunjaErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: VikunjaErrorModel;
 };
 
 export type PatchTasksReadError = PatchTasksReadErrors[keyof PatchTasksReadErrors];
@@ -11102,9 +11230,17 @@ export type TasksUpdateData = {
 
 export type TasksUpdateErrors = {
     /**
-     * Error
+     * Conflict
      */
-    default: VikunjaErrorModel;
+    409: VikunjaErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: VikunjaErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: VikunjaErrorModel;
 };
 
 export type TasksUpdateError = TasksUpdateErrors[keyof TasksUpdateErrors];

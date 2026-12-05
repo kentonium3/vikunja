@@ -278,15 +278,14 @@ func createWeeklySeries(t *testing.T, e *echo.Echo, rule string) string {
 	return uid
 }
 
-// CalDAV never owns recurrence: an accepted PUT neither establishes, replaces nor clears it. The stored
-// rule has selectors and a limit, and the same task's GET renders it identically before and after.
-func TestPUTDoesNotEditRecurrence(t *testing.T) {
+// Controls that outlive Mission 1's non-owning PUT: an omitted RRULE and a malformed one keep the stored
+// rule's selectors and limit, and neither establishes recurrence on create. Replacing and clearing are
+// asserted in TestRRuleBaselinePUTOwnsRecurrence. Risk: a partial or malformed PUT silently drops selectors.
+func TestPUTKeepsRecurrenceWhenOmittedOrMalformed(t *testing.T) {
 	const rule = "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR"
 	const rendered = "RRULE:" + rule
 	for name, line := range map[string]string{
 		"omitted":   "",
-		"supplied":  "RRULE:FREQ=DAILY;INTERVAL=1",
-		"empty":     "RRULE:",
 		"malformed": "RRULE:FREQ=SOMETIMES;INTERVAL=banana",
 	} {
 		t.Run(name+" on update keeps the stored rule", func(t *testing.T) {
@@ -356,6 +355,7 @@ func TestStoredRecurrenceThroughCalDAV(t *testing.T) {
 		first = after.DueDate
 		assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 		assert.NotContains(t, body(), "\nCOMPLETED:", "a reopened series does not render COMPLETED")
+		rbReadback(t, e, taskHref, uid, "FREQ=DAILY;INTERVAL=1")
 	}
 
 	setRule("")

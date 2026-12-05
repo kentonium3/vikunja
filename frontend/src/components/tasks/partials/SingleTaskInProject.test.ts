@@ -258,43 +258,47 @@ describe('an overdue repeating task in the list', () => {
 	})
 })
 
-// Undo after checking off a task restores the task as it was before the check: open, with the same
-// due date, rule and remaining count. The server keeps a stored COUNT when a save raises it on an
-// otherwise unchanged rule, so a lowered count is restored by clearing the rule and then setting it.
+// Undo after checking off a recurring task sends the server's own completion record back in one
+// write (PR #4362 snapshot/callback approach, upstream author credited there; its restore write is
+// the completion_restore directive). The client never rebuilds the rule, so a lowered COUNT, a
+// read-only rule or an ended series cannot be lost between two writes.
 describe('undo after completing a repeating task', () => {
 	const DUE = '2026-01-01T12:00:00Z'
 	const NEXT_DAY = '2026-01-02T12:00:00Z'
+	const ZERO = '0001-01-01T00:00:00Z'
 
-	function repeatOps(call: unknown[]) {
-		const {body} = call[0] as {body: {path: string, value: unknown}[]}
+	function undoRecord(taskId = 7, restoredCount = 2) {
+		const state = {done: false, due_date: DUE, start_date: ZERO, end_date: ZERO, description: '', reminders: [], repeats_from_current_date: false}
 		return {
-			repeat: body.find(op => op.path === '/repeat'),
-			done: body.find(op => op.path === '/done')?.value,
-			due: body.find(op => op.path === '/due_date')?.value,
+			task_id: taskId,
+			expected: {...state, project_id: 1, done_at: ZERO, due_date: NEXT_DAY, repeats_rrule: `FREQ=DAILY;COUNT=${restoredCount - 1}`},
+			restore: {...state, done_at: ZERO, repeats_rrule: `FREQ=DAILY;COUNT=${restoredCount}`},
 		}
 	}
 
-	async function checkThenUndo(row: ITask, completed: ITask, restoreResponses: Array<ITask | Error>) {
+	function patchBody(call: unknown[]) {
+		return (call[0] as {body: {op: string, path: string, value: unknown}[]}).body
+	}
+
+	async function check(row: ITask, completed: ITask) {
 		const {success} = await import('@/message')
 		vi.mocked(success).mockClear()
 		sdk.patchTasksRead.mockResolvedValueOnce({data: completed})
-		for (const response of restoreResponses) {
-			if (response instanceof Error) sdk.patchTasksRead.mockRejectedValueOnce(response)
-			else sdk.patchTasksRead.mockResolvedValueOnce({data: response})
-		}
 		const wrapper = mountRow(row)
 		wrapper.getComponent({name: 'FancyCheckbox'}).vm.$emit('update:modelValue', true)
 		await flushPromises()
 		await vi.advanceTimersByTimeAsync(300)
 		await flushPromises()
-		await wrapper.setProps({theTask: completed})
 		const actions = vi.mocked(success).mock.calls.at(-1)?.[1] as {callback: () => void}[] | undefined
 		expect(actions?.[0], 'undo action').toBeDefined()
-		actions![0].callback()
+		return {wrapper, undo: actions![0].callback}
+	}
+
+	async function undoOnce(undo: () => void) {
+		undo()
 		await flushPromises()
 		await vi.advanceTimersByTimeAsync(0)
 		await flushPromises()
-		return wrapper
 	}
 
 	beforeEach(() => {
@@ -308,97 +312,69 @@ describe('undo after completing a repeating task', () => {
 		vi.useRealTimers()
 	})
 
-	it('restores the rule of a task whose last occurrence was completed (ends after 1)', async () => {
-		const repeat = {freq: 'daily', interval: 1, count: 1} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: true, due_date: DUE} as ITask
-		await checkThenUndo(row, completed, [{...row}])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		const undo = repeatOps(sdk.patchTasksRead.mock.calls[1])
-		expect(undo.done).toBe(false)
-		expect(undo.due).toBe(DUE)
-		expect(undo.repeat?.value).toEqual(expect.objectContaining({freq: 'daily', count: 1}))
-	})
-
-	it('clears and then sets the rule to restore a lowered count (ends after 2)', async () => {
+	// Risk: Undo that clears the rule first loses the series if interrupted, and rebuilds COUNT from a client snapshot.
+	it('restores a lowered COUNT with one write that carries the server record unchanged', async () => {
 		const repeat = {freq: 'daily', interval: 1, count: 2} as TaskRepeat
 		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}} as ITask
-		const cleared = {...theTask, done: false, due_date: DUE} as ITask
-		await checkThenUndo(row, completed, [cleared, {...row}])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(3)
-		const clear = repeatOps(sdk.patchTasksRead.mock.calls[1])
-		expect(clear.repeat).toEqual(expect.objectContaining({value: null}))
-		expect(clear.done).toBe(false)
-		expect(clear.due).toBe(DUE)
-		const restore = repeatOps(sdk.patchTasksRead.mock.calls[2])
-		expect(restore.repeat?.value).toEqual(expect.objectContaining({freq: 'daily', count: 2}))
-		expect(restore.done).toBe(false)
-		expect(restore.due).toBe(DUE)
-	})
-
-	it('sends no second save when clearing the rule fails, and shows the error', async () => {
-		const {error} = await import('@/message')
-		vi.mocked(error).mockClear()
-		const repeat = {freq: 'daily', interval: 1, count: 2} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}} as ITask
-		await checkThenUndo(row, completed, [new Error('offline')])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		expect(vi.mocked(error)).toHaveBeenCalled()
-	})
-
-	it('shows the error when setting the rule again fails', async () => {
-		const {error} = await import('@/message')
-		vi.mocked(error).mockClear()
-		const repeat = {freq: 'daily', interval: 1, count: 2} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}} as ITask
-		await checkThenUndo(row, completed, [{...theTask, done: false, due_date: DUE} as ITask, new Error('offline')])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(3)
-		expect(vi.mocked(error)).toHaveBeenCalled()
-	})
-
-	it('starts setting the rule only after clearing it has finished, judged by the completion response', async () => {
-		const {success} = await import('@/message')
-		vi.mocked(success).mockClear()
-		const repeat = {freq: 'daily', interval: 1, count: 2} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}} as ITask
-		const clear = deferred()
-		sdk.patchTasksRead.mockResolvedValueOnce({data: completed})
-		sdk.patchTasksRead.mockReturnValueOnce(clear.promise)
+		const record = undoRecord()
+		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}, completion_undo: record} as ITask
+		const {undo} = await check(row, completed)
 		sdk.patchTasksRead.mockResolvedValueOnce({data: {...row}})
-		// The row is never replaced with the completion response: the branch must come from the response.
-		const wrapper = mountRow(row)
-		wrapper.getComponent({name: 'FancyCheckbox'}).vm.$emit('update:modelValue', true)
-		await flushPromises()
-		await vi.advanceTimersByTimeAsync(300)
-		await flushPromises()
-		const actions = vi.mocked(success).mock.calls.at(-1)?.[1] as {callback: () => void}[]
-		actions[0].callback()
-		await flushPromises()
+		await undoOnce(undo)
 
 		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		expect(repeatOps(sdk.patchTasksRead.mock.calls[1]).repeat).toEqual(expect.objectContaining({value: null}))
-
-		clear.resolve({data: {...theTask, done: false, due_date: DUE}})
-		await flushPromises()
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(3)
-		expect(repeatOps(sdk.patchTasksRead.mock.calls[2]).repeat?.value).toEqual(expect.objectContaining({count: 2}))
+		expect(patchBody(sdk.patchTasksRead.mock.calls[1])).toEqual([{op: 'add', path: '/completion_restore', value: record}])
 	})
 
-	it('undoing an earlier check restores that check, not a later one', async () => {
+	// Risk: a successful Undo that can be repeated consumes data (a second restore on a changed task).
+	it('a successful Undo cannot be used again', async () => {
+		const row = {...theTask, done: false, due_date: DUE, repeat: {freq: 'daily', interval: 1, count: 2}} as ITask
+		const completed = {...row, due_date: NEXT_DAY, completion_undo: undoRecord()} as ITask
+		const {undo} = await check(row, completed)
+		sdk.patchTasksRead.mockResolvedValue({data: {...row}})
+		await undoOnce(undo)
+		await undoOnce(undo)
+
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
+	})
+
+	// Risk: a double click while the restore is in flight sends two writes.
+	it('sends nothing while an Undo is still in flight', async () => {
+		const row = {...theTask, done: false, due_date: DUE, repeat: {freq: 'daily', interval: 1, count: 2}} as ITask
+		const {undo} = await check(row, {...row, due_date: NEXT_DAY, completion_undo: undoRecord()} as ITask)
+		const restore = deferred()
+		sdk.patchTasksRead.mockReturnValueOnce(restore.promise)
+		await undoOnce(undo)
+		await undoOnce(undo)
+
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
+		restore.resolve({data: {...row}})
+		await flushPromises()
+	})
+
+	// Risk: a refused restore (task changed after completion) is retried through a rule-clearing fallback.
+	it('shows the error and makes no further write when the server refuses the restore', async () => {
+		const {error} = await import('@/message')
+		vi.mocked(error).mockClear()
+		const row = {...theTask, done: false, due_date: DUE, repeat: {freq: 'daily', interval: 1, count: 2}} as ITask
+		const {undo} = await check(row, {...row, due_date: NEXT_DAY, completion_undo: undoRecord()} as ITask)
+		sdk.patchTasksRead.mockRejectedValueOnce(new Error('conflict'))
+		await undoOnce(undo)
+
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
+		expect(vi.mocked(error)).toHaveBeenCalled()
+		expect(patchBody(sdk.patchTasksRead.mock.calls[1]).map(op => op.path)).toEqual(['/completion_restore'])
+	})
+
+	// Risk: undoing an earlier check restores a later check's state.
+	it('undoing an earlier check sends that check\'s record, not a later one', async () => {
 		const {success} = await import('@/message')
 		vi.mocked(success).mockClear()
 		const repeat = {freq: 'daily', interval: 1, count: 3} as TaskRepeat
 		const first = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const second = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 2}} as ITask
-		const third = {...theTask, done: false, due_date: '2026-01-03T12:00:00Z', repeat: {...repeat, count: 1}} as ITask
+		const secondRecord = undoRecord(7, 3)
+		const second = {...first, due_date: NEXT_DAY, completion_undo: secondRecord} as ITask
+		const third = {...first, due_date: '2026-01-03T12:00:00Z', completion_undo: undoRecord(7, 2)} as ITask
 		sdk.patchTasksRead.mockResolvedValueOnce({data: second})
 		sdk.patchTasksRead.mockResolvedValueOnce({data: third})
 		sdk.patchTasksRead.mockResolvedValue({data: {...first}})
@@ -414,129 +390,35 @@ describe('undo after completing a repeating task', () => {
 		await flushPromises()
 		await vi.advanceTimersByTimeAsync(300)
 		await flushPromises()
-		await wrapper.setProps({theTask: third})
 
-		firstUndo.callback()
-		await flushPromises()
+		await undoOnce(firstUndo.callback)
 
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(4)
-		const clear = repeatOps(sdk.patchTasksRead.mock.calls[2])
-		expect(clear.repeat).toEqual(expect.objectContaining({value: null}))
-		expect(clear.due).toBe(DUE)
-		const restore = repeatOps(sdk.patchTasksRead.mock.calls[3])
-		expect(restore.due).toBe(DUE)
-		expect(restore.repeat?.value).toEqual(expect.objectContaining({count: 3}))
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(3)
+		expect(patchBody(sdk.patchTasksRead.mock.calls[2])).toEqual([{op: 'add', path: '/completion_restore', value: secondRecord}])
 	})
 
-	it('never rewrites a read-only repeat: one save, no clear, the lowered count stays', async () => {
+	// Risk: a read-only rule (parts the structured repeat cannot carry) is rewritten from a lossy client snapshot.
+	it('never writes a repeat for a read-only rule: the record alone restores it', async () => {
 		const repeat = {freq: 'yearly', interval: 1, count: 3, read_only: true} as TaskRepeat
 		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 2}} as ITask
-		await checkThenUndo(row, completed, [{...completed}])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		const undo = repeatOps(sdk.patchTasksRead.mock.calls[1])
-		expect(undo.repeat).toBeUndefined()
-		expect(undo.due).toBe(DUE)
-	})
-
-	it('does not write a read-only repeat back after its last occurrence, even from a stale row', async () => {
-		const {success} = await import('@/message')
-		vi.mocked(success).mockClear()
-		const repeat = {freq: 'yearly', interval: 1, count: 1, read_only: true} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		sdk.patchTasksRead.mockResolvedValueOnce({data: {...theTask, done: true, due_date: DUE}})
-		sdk.patchTasksRead.mockResolvedValueOnce({data: {...theTask, done: false, due_date: DUE}})
-		// The row keeps showing the repeat: it is never replaced with the completion response.
-		const wrapper = mountRow(row)
-		wrapper.getComponent({name: 'FancyCheckbox'}).vm.$emit('update:modelValue', true)
-		await flushPromises()
-		await vi.advanceTimersByTimeAsync(300)
-		await flushPromises()
-		const actions = vi.mocked(success).mock.calls.at(-1)?.[1] as {callback: () => void}[]
-		actions[0].callback()
-		await flushPromises()
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		const undo = repeatOps(sdk.patchTasksRead.mock.calls[1])
-		expect(undo.repeat).toBeUndefined()
-		expect(undo.done).toBe(false)
-	})
-
-	it('does not write a read-only repeat back after its last occurrence', async () => {
-		const repeat = {freq: 'yearly', interval: 1, count: 1, read_only: true} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: true, due_date: DUE} as ITask
-		await checkThenUndo(row, completed, [{...completed, done: false}])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		expect(repeatOps(sdk.patchTasksRead.mock.calls[1]).repeat).toBeUndefined()
-	})
-
-	it('a second Undo restores the same state again', async () => {
-		const {success} = await import('@/message')
-		const repeat = {freq: 'daily', interval: 1, count: 2} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}} as ITask
-		sdk.patchTasksRead.mockResolvedValue({data: {...row}})
-		await checkThenUndo(row, completed, [])
-		const actions = vi.mocked(success).mock.calls.at(-1)?.[1] as {callback: () => void}[]
-		actions[0].callback()
-		await flushPromises()
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(5)
-		for (const call of sdk.patchTasksRead.mock.calls.slice(1)) {
-			expect(repeatOps(call).due).toBe(DUE)
-		}
-		expect(repeatOps(sdk.patchTasksRead.mock.calls[4]).repeat?.value).toEqual(expect.objectContaining({count: 2}))
-	})
-
-	it('finishes restoring the rule when the row goes away while clearing it', async () => {
-		const {success} = await import('@/message')
-		vi.mocked(success).mockClear()
-		const repeat = {freq: 'daily', interval: 1, count: 2} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat: {...repeat, count: 1}} as ITask
-		const clear = deferred()
-		sdk.patchTasksRead.mockResolvedValueOnce({data: completed})
-		sdk.patchTasksRead.mockReturnValueOnce(clear.promise)
+		const record = undoRecord(7, 3)
+		const {undo} = await check(row, {...row, due_date: NEXT_DAY, repeat: {...repeat, count: 2}, completion_undo: record} as ITask)
 		sdk.patchTasksRead.mockResolvedValueOnce({data: {...row}})
-		const wrapper = mountRow(row)
-		wrapper.getComponent({name: 'FancyCheckbox'}).vm.$emit('update:modelValue', true)
-		await flushPromises()
-		await vi.advanceTimersByTimeAsync(300)
-		await flushPromises()
-		const actions = vi.mocked(success).mock.calls.at(-1)?.[1] as {callback: () => void}[]
-		actions[0].callback()
-		await flushPromises()
-		wrapper.unmount()
+		await undoOnce(undo)
 
-		clear.resolve({data: {...theTask, done: false, due_date: DUE}})
-		await flushPromises()
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(3)
-		expect(repeatOps(sdk.patchTasksRead.mock.calls[2]).repeat?.value).toEqual(expect.objectContaining({count: 2}))
+		expect(patchBody(sdk.patchTasksRead.mock.calls[1])).toEqual([{op: 'add', path: '/completion_restore', value: record}])
 	})
 
-	it('restores a never-ending repeat with one save, as before', async () => {
-		const repeat = {freq: 'daily', interval: 1} as TaskRepeat
-		const row = {...theTask, done: false, due_date: DUE, repeat} as ITask
-		const completed = {...theTask, done: false, due_date: NEXT_DAY, repeat} as ITask
-		await checkThenUndo(row, completed, [{...row}])
-
-		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		const undo = repeatOps(sdk.patchTasksRead.mock.calls[1])
-		expect(undo.due).toBe(DUE)
-		expect(undo.repeat?.value).toEqual(expect.objectContaining({freq: 'daily'}))
-	})
-
+	// Control: a completion with no server record (non-repeating) still reopens with one ordinary save.
 	it('reopens a non-repeating task with one save, as before', async () => {
 		const row = {...theTask, done: false, due_date: DUE} as ITask
-		const completed = {...theTask, done: true, due_date: DUE} as ITask
-		await checkThenUndo(row, completed, [{...row}])
+		const {undo} = await check(row, {...row, done: true} as ITask)
+		sdk.patchTasksRead.mockResolvedValueOnce({data: {...row}})
+		await undoOnce(undo)
 
 		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
-		const undo = repeatOps(sdk.patchTasksRead.mock.calls[1])
-		expect(undo.done).toBe(false)
-		expect(undo.repeat).toBeUndefined()
+		const body = patchBody(sdk.patchTasksRead.mock.calls[1])
+		expect(body.find(op => op.path === '/done')?.value).toBe(false)
+		expect(body.find(op => op.path === '/repeat')).toBeUndefined()
 	})
 })

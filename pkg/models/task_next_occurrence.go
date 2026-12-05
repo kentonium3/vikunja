@@ -136,7 +136,7 @@ func checkNextOccurrenceGuards(in nextOccurrenceInput) (opt *rrule.ROption, boun
 	if opt.Count > 1 {
 		decremented := *opt
 		decremented.Count--
-		if serialised := decremented.RRuleString(); len(serialised) > maxRRuleLength {
+		if serialised := storedRuleText(&decremented); len(serialised) > maxRRuleLength {
 			log.Errorf("Not advancing task %d: its RRULE would be %d characters long once written back; at most %d fit", in.TaskID, len(serialised), maxRRuleLength)
 			return nil, bounded, reasonRuleTooLong
 		}

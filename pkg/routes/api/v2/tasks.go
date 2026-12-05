@@ -112,6 +112,7 @@ func RegisterTaskRoutes(api huma.API) {
 		Method:      "PUT",
 		Path:        "/tasks/{task}",
 		Tags:        tags,
+		Errors:      []int{http.StatusConflict},
 	}, tasksUpdate)
 
 	Register(api, huma.Operation{
@@ -155,6 +156,8 @@ type taskReadOneBody struct {
 	MaxPermission  models.Permission `json:"max_permission" readOnly:"true" doc:"The maximum permission the requesting user has on this task (0=read, 1=read/write, 2=admin)."`
 	RepeatsRRule   *string           `json:"repeats_rrule,omitempty" nullable:"true" doc:"The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not."`
 	InitialDueTime string            `json:"initial_due_time,omitempty" pattern:"^([01][0-9]|2[0-3]):[0-5][0-9]$" writeOnly:"true" doc:"Time of day, HH:MM in the task's effective zone, to seed the first occurrence of the task's rule when the task has no due date. The server picks the first instance strictly after now and it is stored as due_date. Never stored or returned. Needs a repeat rule after the write (repeat or repeats_rrule, on PATCH including the stored one); refused with 400 when the task has a due date (on PATCH send due_date null to replace one), has no rule, or is done. When no instance exists the task is saved without a due date and the response says why in reason."`
+
+	CompletionRestore *models.TaskCompletionRecord `json:"completion_restore,omitempty" writeOnly:"true" doc:"The completion_undo record of the completion to undo, unchanged. Restores that occurrence (dates, reminders, checklist, exact recurrence rule, done timestamp) only while the task is still as the completion left it; otherwise 409 with code 4043 and nothing changes. Needs write access."`
 }
 
 // taskCreateBody is the create input: the task plus its rule as text.
@@ -171,12 +174,14 @@ type taskWriteBody struct {
 	RepeatsRRule  *string `json:"repeats_rrule,omitempty" nullable:"true" doc:"The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not."`
 	DueDateSource string  `json:"due_date_source,omitempty" enum:"explicit,generated" readOnly:"true" doc:"Where the stored due_date came from: generated when this write chose it from initial_due_time, explicit for any other due date (sent by the client or already stored). Absent when the task has no due date."`
 	Reason        string  `json:"reason,omitempty" readOnly:"true" doc:"Why initial_due_time chose no due date, in the next-occurrence vocabulary, for example until_passed (the rule's UNTIL is before now) or no_occurrence (no instance between now and UNTIL or in the search window). Present only then; the task is saved without a due date."`
+
+	CompletionUndo *models.TaskCompletionRecord `json:"completion_undo,omitempty" readOnly:"true" doc:"Present only when this write completed a recurring task. Send it back unchanged as completion_restore on PATCH to undo that one completion."`
 }
 
 // newTaskWriteBody fills a write response. sel is the initial_due_time selection, zero when the
 // body had none: a date it chose is generated, any other stored due date is explicit.
 func newTaskWriteBody(task *models.Task, sel initialDueResult) *taskWriteBody {
-	body := &taskWriteBody{Task: *task, RepeatsRRule: ruleTextOf(task), Reason: sel.reason}
+	body := &taskWriteBody{Task: *task, RepeatsRRule: ruleTextOf(task), Reason: sel.reason, CompletionUndo: task.CompletionUndo()}
 	switch {
 	case sel.source != "":
 		body.DueDateSource = sel.source
@@ -389,6 +394,10 @@ func tasksUpdate(ctx context.Context, in *struct {
 	obj, sel := taskWrite(task, in.Body.InitialDueTime)
 	task.ID = in.ID // URL wins over body
 	applyRuleText(task, in.Body.RepeatsRRule)
+	task.MarkV2Write()
+	if rec := in.Body.CompletionRestore; rec != nil {
+		obj = &completionRestoreTask{Task: task, record: rec}
+	}
 	if err := convertToHTML(ctx, &task.Description); err != nil {
 		return nil, translateDomainError(err)
 	}

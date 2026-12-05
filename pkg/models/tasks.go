@@ -196,6 +196,9 @@ type Task struct {
 	// RepeatsText is the v2 API's repeats_rrule as sent: nil when the field was absent, ""
 	// to clear. Never stored or serialised; resolveV2Repeat maps it onto the write path.
 	RepeatsText *string `xorm:"-" json:"-"`
+
+	// op is the write's private operation state (taskOperation); never serialised or cloned on.
+	op *taskOperation
 }
 
 type TaskWithComments struct {
@@ -1523,6 +1526,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 
 	// Old task has the stored reminders
 	ot.Reminders = reminders
+	defer t.resetOperation()
 
 	// All columns to update in a separate variable to be able to add to them
 	colsToUpdate := []string{
@@ -1623,6 +1627,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	if err := validateTaskLimits(t, &ot); err != nil {
 		return err
 	}
+	pre := t.beginOperation(s, &ot)
 
 	if len(fields) == 0 || fieldSet["assignees"] {
 		if err := ot.updateTaskAssignees(s, t.Assignees, a); err != nil {
@@ -1733,7 +1738,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	// When a task changed its done status, make sure it is in the correct bucket. Completing a
 	// repeating task is placed below, once completion has decided whether it reopens; reopening one,
 	// as an Undo that restores the rule the completion ended does, moves it out of done like any task.
-	if t.ProjectID == ot.ProjectID && t.Done != ot.Done && (!t.isRepeating() || !t.Done) {
+	if t.ProjectID == ot.ProjectID && t.Done != ot.Done && (!t.isRepeating() || !t.Done) && !t.clearsWithoutAdvance() {
 		err = t.moveTaskToDoneBuckets(s, a, views)
 		if err != nil {
 			return
@@ -1761,6 +1766,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		completedFrom.Repeats = t.Repeats
 		completedFrom.RepeatsFromCurrentDate = t.RepeatsFromCurrentDate
 	}
+	t.shapeCompletion(&completedFrom, replacesRule)
 
 	// Captured before updateDone reopens the completed repeating task below.
 	repeatingCompleted := completedFrom.isRepeating() && !ot.Done && t.Done
@@ -1953,6 +1959,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		ot.CoverImageAttachmentID = 0
 	}
 
+	colsToUpdate = t.restoreDoneAt(&ot, colsToUpdate)
 	_, err = s.ID(t.ID).
 		Cols(colsToUpdate...).
 		Update(&ot)
@@ -1969,6 +1976,9 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		return err
 	}
 	t.Updated = nt.Updated
+	if err := t.attachCompletionUndo(s, pre, nt, repeatingCompleted); err != nil {
+		return err
+	}
 
 	// Populate structured repeat for API response
 	t.Repeat = taskRepeatFromRRule(t.Repeats)
@@ -2233,7 +2243,7 @@ func validateRRuleSyntax(rruleStr string) (*rrule.ROption, error) {
 	}
 	// rrule-go's serialisation can be longer than the text (a date-only UNTIL gains a time), and
 	// completing a COUNT rule stores it serialised, so the serialised form has to fit as well.
-	if serialised := opt.RRuleString(); len(serialised) > maxRRuleLength {
+	if serialised := storedRuleText(opt); len(serialised) > maxRRuleLength {
 		return nil, ErrInvalidData{Message: fmt.Sprintf("Invalid RRULE: the rule is %d characters long once normalised; at most %d characters are allowed", len(serialised), maxRRuleLength)}
 	}
 	if err := checkRRuleWriteLimits(opt); err != nil {
@@ -2420,6 +2430,7 @@ func absoluteReminders(reminders []*TaskReminder) []*TaskReminder {
 func setTaskDatesRRule(oldTask, newTask *Task, now time.Time, zone *time.Location) {
 	absolute := absoluteReminders(oldTask.Reminders)
 	res := nextOccurrence(completionInput(oldTask, absolute, now, zone))
+	newTask.noteCompletionOutcome(res.Reason)
 	if res.Reason == reasonCountExhausted {
 		// The last remaining occurrence was completed: the task stays done, and the rule is cleared
 		// so it stops advertising an active recurrence.

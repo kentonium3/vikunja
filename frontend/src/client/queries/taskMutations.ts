@@ -26,6 +26,7 @@ import {
 	type TaskPositionWritable,
 	type JsonPatchOp,
 	type Bucket,
+	type TaskCompletionRecord,
 } from '@/client/generated'
 import {assertClientRequestContext, captureClientRequestContext} from '@/client/requestContext'
 import {contextMutationOptions} from './contextMutation'
@@ -76,6 +77,8 @@ export type UpdateTaskInput = TaskInput & Required<Pick<Task, 'id'>> & {initialD
 export type WriteOutcome = {
 	dueDateSource?: 'explicit' | 'generated'
 	reason?: string
+	// What the server says undoes this one completion; sent back unchanged by taskCompletionUndo.
+	completionUndo?: TaskCompletionRecord
 	// The server answered an empty 304: nothing changed and there is no task to merge.
 	unchanged?: true
 }
@@ -125,8 +128,8 @@ function taskPatchBody(task: TaskInput, {initialDueTime}: {initialDueTime?: stri
 }
 
 export function splitWriteOutcome(response: TaskWriteBody): {task: Task, outcome: WriteOutcome} {
-	const {due_date_source: dueDateSource, reason, ...task} = response
-	return {task, outcome: {dueDateSource, reason}}
+	const {due_date_source: dueDateSource, reason, completion_undo: completionUndo, ...task} = response
+	return {task, outcome: {dueDateSource, reason, completionUndo}}
 }
 
 function withoutWriteOutcome(response: TaskWriteBody): Task {
@@ -564,3 +567,4 @@ export function useUpdateTaskPositionMutation() {
 export function useMoveTaskMutation() {
 	return useMutation(moveTaskMutationOptions())
 }
+export {reconcileDoneBuckets}

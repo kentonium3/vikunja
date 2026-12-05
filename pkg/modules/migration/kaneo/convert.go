@@ -152,7 +152,7 @@ func (c *converter) convertTask(in *task) (*models.TaskWithComments, error) {
 		Title: in.Title, Priority: priorities[in.Priority], StartDate: in.StartDate, DueDate: in.DueDate,
 		Created: in.CreatedAt, Position: float64(in.Position) * 65536, RelatedTasks: models.RelatedTaskMap{},
 	}}
-	t.Repeats = repeat(in.Recurrence, in.DueDate, c.loc)
+	t.Repeats = repeat(in.Recurrence, recurrenceAnchor(in.DueDate, in.StartDate), c.loc)
 	seen := map[[2]string]bool{}
 	for _, l := range in.Labels {
 		key := [2]string{l.Name, strings.ToLower(utils.NormalizeHex(l.Color))}
@@ -199,7 +199,7 @@ func metadata(t *task) string {
 
 // repeat converts a Kaneo recurrence to an RRULE; "" means the task imports without recurrence.
 // Daily and weekly intervals of 1-99 and a monthly interval of 1 are supported. A monthly task due on
-// the 29th to 31st (in loc, the owner's zone) lands on the last day of shorter months.
+// the 29th to 31st (due date, else start date, read in loc, the owner's zone) lands on the last day of shorter months.
 func repeat(r recurrence, due time.Time, loc *time.Location) string {
 	if r.Interval < 1 || r.Interval > 99 {
 		return ""

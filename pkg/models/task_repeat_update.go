@@ -154,6 +154,9 @@ func resolveCreateRepeat(t *Task) (repeatDecision, error) {
 
 // resolveUpdateRepeat is resolveIncomingRepeat for an update, after mapping the v2 rule text.
 func resolveUpdateRepeat(stored string, t *Task) (repeatDecision, error) {
+	if decision, handled, err := t.resolveIntentRepeat(stored); handled || err != nil {
+		return decision, err
+	}
 	incoming, raw, err := resolveV2Repeat(stored, t.Repeat, t.Repeats, t.RepeatsText)
 	if err != nil {
 		return repeatDecision{}, err
@@ -169,7 +172,7 @@ func decrementedRule(rule string) (next string, ok bool) {
 		return "", false
 	}
 	opt.Count--
-	return opt.RRuleString(), true
+	return storedRuleText(opt), true
 }
 
 // resolveCopiedRepeat decides the stored rule for a task copied from another task's stored rule
