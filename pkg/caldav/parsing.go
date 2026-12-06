@@ -276,6 +276,7 @@ type ParsedTodo struct {
 	*models.Task
 	// Owned properties whose value the parser cannot read; a PUT keeps them.
 	unreadable unreadableProperties
+	rrule      rruleOwnership
 }
 
 type unreadableProperties struct {
@@ -478,6 +479,8 @@ func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 		DoneAt:      caldavTimeToTimestamp(task["COMPLETED"]),
 		HexColor:    hexColor,
 	}
+	ownership := classifyRRule(vTodo, uidValue)
+	vTask.Repeats = ownership.createRule()
 
 	for _, c := range relations {
 		if !queryableUID(c.Value) {
@@ -528,7 +531,8 @@ func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 	}
 
 	return &ParsedTodo{
-		Task: vTask,
+		Task:  vTask,
+		rrule: ownership,
 		unreadable: unreadableProperties{
 			due:   unreadableDate(dueProp, hasDue, dueDate),
 			start: unreadableDate(dtStartProp, hasDTStart, startDate),

@@ -17,11 +17,18 @@
 package kaneo
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/user"
 	"github.com/kentonium3/rrule-go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -142,4 +149,64 @@ func TestKaneoConvertWithoutFinalColumn(t *testing.T) {
 	ps, err := convert(ws, nil, nil, unlimitedStorage, time.UTC)
 	require.NoError(t, err)
 	require.Equal(t, ps[1].Buckets[1].ID, ps[1].Tasks[0].BucketID)
+}
+
+// TestKaneoStartOnlyMonthly guards the wrong-result risk where a Kaneo monthly task with only a
+// start date (Jan 31, no due date) imports with an unclamped rule and skips February on completion.
+// It imports through Migrate, completes the task through the model, and reads the stored dates fresh.
+func TestKaneoStartOnlyMonthly(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	upstream := fixtureServer(t)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.URL+r.URL.RequestURI(), nil) //nolint:gosec // Local fixture server.
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req) //nolint:gosec // Local fixture server.
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		text := string(body)
+		if at := strings.Index(text, `"title": "monthly 1"`); at >= 0 {
+			head, tail := text[:at], text[at:]
+			tail = strings.Replace(tail, `"startDate": null`, `"startDate": "2031-01-31T12:00:00.000Z"`, 1)
+			tail = strings.Replace(tail, `"dueDate": "2027-01-02T09:00:00.000Z"`, `"dueDate": null`, 1)
+			text = head + tail
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write([]byte(text))
+	}))
+	t.Cleanup(proxy.Close)
+	require.NoError(t, (&Migrator{URL: proxy.URL, Token: "key"}).Migrate(&user.User{ID: 1}))
+
+	s := db.NewSession()
+	defer s.Close()
+	imported := &models.Task{}
+	found, err := s.Where("title = ?", "monthly 1").Get(imported)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.NotEmpty(t, imported.Repeats)
+
+	done := &models.Task{ID: imported.ID, Done: true}
+	require.NoError(t, done.Update(s, &user.User{ID: 1}))
+	require.NoError(t, s.Commit())
+
+	fresh := db.NewSession()
+	defer fresh.Close()
+	after := &models.Task{}
+	found, err = fresh.ID(imported.ID).Get(after)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "2031-02-28", after.StartDate.UTC().Format("2006-01-02"))
+	require.True(t, after.DueDate.IsZero())
 }

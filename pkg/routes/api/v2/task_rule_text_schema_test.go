@@ -179,12 +179,12 @@ func TestTaskRuleTextSchema_OpenAPI(t *testing.T) {
 	// The write responses are the task plus repeats_rrule and the initial_due_time result
 	// (due_date_source, reason), and nothing else: no max_permission. The inputs add the
 	// write-only initial_due_time (task-writes contract).
-	writeResult := []string{ruleTextField, "due_date_source", "reason"}
+	writeResult := []string{ruleTextField, "due_date_source", "reason", "completion_undo"}
 	assert.Equal(t, taskWith(writeResult...), propertyNames(r.response("tasks-create", "201")))
 	assert.Equal(t, taskWith(writeResult...), propertyNames(r.response("tasks-update", "200")))
 	assert.Equal(t, taskWith(ruleTextField, "initial_due_time"), propertyNames(r.request("tasks-create")))
 	// The read body is also the update input, so AutoPatch's GET then PUT echo validates.
-	assert.Equal(t, taskWith("max_permission", ruleTextField, "initial_due_time"), propertyNames(r.response("tasks-read", "200")))
+	assert.Equal(t, taskWith("max_permission", ruleTextField, "initial_due_time", "completion_restore"), propertyNames(r.response("tasks-read", "200")))
 	assert.Equal(t, propertyNames(r.response("tasks-read", "200")), propertyNames(r.request("tasks-update")))
 
 	// Documented scope limit (research R-4): list and bulk operations do not carry the field.

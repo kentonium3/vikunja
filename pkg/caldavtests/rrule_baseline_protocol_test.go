@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,6 +29,7 @@ import (
 
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/auth"
 
@@ -35,8 +38,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Mission 1 CalDAV baseline, positive half: recurrence is established through the application (the
-// v2 API here) and CalDAV only renders and completes it. CalDAV neither owns nor edits the rule.
+// CalDAV baseline and Mission 2 ownership: recurrence is established through the application (the
+// v2 API here) or by an accepted RRULE in a PUT (four-state ownership, TestRRuleBaselinePUTOwnsRecurrence).
 //
 // Known limitations accepted for Mission 1 (kentonium3/vikunja-harness#148) and deliberately not
 // tested as if fixed: DUE renders in UTC without a TZID, non-RFC v2 write shapes, COUNT with an
@@ -401,29 +404,112 @@ func TestRRuleBaselineReportDetectsStoredRecurrence(t *testing.T) {
 	})
 }
 
-// The server owns recurrence for a PUT, on both the object and the collection route, for existing and
-// for new tasks: whatever RRULE the body carries, the PUT neither edits nor establishes recurrence,
-// while the rest of the replacement applies. The existing-task rows double as FR-008's positive
-// control: the API-created series renders its full stored rule before and after.
-func TestRRuleBaselinePUTDoesNotOwnRecurrence(t *testing.T) {
-	inputs := []struct{ id, line string }{
-		{"omitted", ""},
-		{"valid", "RRULE:FREQ=DAILY;INTERVAL=1;COUNT=3"},
-		{"empty", "RRULE:"},
-		{"malformed", "RRULE:FREQ=SOMETIMES;INTERVAL=banana"},
+// rbReportData is the calendar-data a calendar-multiget REPORT returns for one task path.
+func rbReportData(t *testing.T, e *echo.Echo, path string) string {
+	t.Helper()
+	rec := caldavREPORT(t, e, "/dav/projects/36", ReportCalendarMultiget(path))
+	require.Equal(t, http.StatusMultiStatus, rec.Code, "Body:\n%s", rec.Body.String())
+	for _, r := range parseMultistatus(t, rec).Responses {
+		for _, ps := range r.Propstat {
+			if strings.Contains(ps.Status, "200") && ps.Prop.CalendarData != "" {
+				return ps.Prop.CalendarData
+			}
+		}
 	}
-	routes := []string{"object", "collection"}
+	require.FailNow(t, "no calendar-data for "+path, "Body:\n%s", rec.Body.String())
+	return ""
+}
+
+// rbReadback is FR-005: a fresh GET and a fresh REPORT of the same UID both render this exact RRULE,
+// or none when rule is "". Risk: a client reads a stale or contradictory ownership result.
+func rbReadback(t *testing.T, e *echo.Echo, path, uid, rule string) {
+	t.Helper()
+	for name, body := range map[string]string{"GET": rbGET(t, e, path), "REPORT": rbReportData(t, e, path)} {
+		if rule == "" {
+			assert.Empty(t, rbVTodo(t, body, uid)["RRULE"], "%s renders no RRULE", name)
+		} else {
+			assert.Equal(t, []string{rule}, rbVTodo(t, body, uid)["RRULE"], "%s renders the stored rule", name)
+		}
+	}
+}
+
+// rbLogCapture routes the standard log to a file for the test and returns the number of incoming
+// "Ignoring unparseable RRULE" lines written since. It reads the public log output only.
+func rbLogCapture(t *testing.T) func() int {
+	t.Helper()
+	dir := t.TempDir()
+	log.ConfigureStandardLogger(true, "file", dir, "DEBUG", "text")
+	return func() int {
+		data, err := os.ReadFile(filepath.Join(dir, "standard.log"))
+		if os.IsNotExist(err) {
+			return 0
+		}
+		require.NoError(t, err)
+		n := 0
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "Ignoring unparseable RRULE") && strings.Contains(line, "incoming") {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+// rbSetStoredRule overwrites the stored raw rule directly, to hold text the API never writes
+// (a DTSTART, COUNT with UNTIL).
+func rbSetStoredRule(t *testing.T, uid, raw string) {
+	t.Helper()
+	s := db.NewSession()
+	defer s.Close()
+	_, err := s.Where("uid = ?", uid).Cols("repeats").NoAutoTime().Update(&models.Task{Repeats: raw})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+}
+
+// rbConfigureDoneBucket gives project 36's Kanban view a done bucket (a fresh one, so no fixture
+// task already sits in it).
+func rbConfigureDoneBucket(t *testing.T) {
+	t.Helper()
+	s := db.NewSession()
+	defer s.Close()
+	bucket := &models.Bucket{Title: "Done", ProjectViewID: 144, CreatedByID: testuser15.ID, Position: 65536}
+	_, err := s.Insert(bucket)
+	require.NoError(t, err)
+	_, err = s.ID(144).Cols("done_bucket_id").Update(&models.ProjectView{DoneBucketID: bucket.ID})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+}
+
+// The four-state RRULE ownership of a PUT (FR-001 to FR-005), on both the object and the collection
+// route, for existing and for new tasks. Each outcome is read back from the database, GET and REPORT.
+// Risks: a partial client silently ends the series (omitted); an edited rule is ignored (valid, lower
+// case on the wire); a clear is ignored (empty); an unreadable rule clears or goes unreported
+// (malformed). The fresh-UID rows show a create establishes exactly what an accepted rule says.
+func TestRRuleBaselinePUTOwnsRecurrence(t *testing.T) {
+	const stored = "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR"
+	const replaced = "FREQ=DAILY;INTERVAL=1;COUNT=3" // the lower-case valid input, canonical
+	inputs := []struct {
+		id, line string
+		// existing: "" keeps the stored rule, "clear" removes it, otherwise the tokens the new rule has.
+		existing string
+		fresh    bool // a new task stores the replacement rule
+		logged   int
+	}{
+		{"omitted", "", "keep", false, 0},
+		{"valid", "rrule:freq=daily;interval=1;count=3", "replace", true, 0},
+		{"empty", "rrule:", "clear", false, 0},
+		{"malformed", "RRULE:FREQ=SOMETIMES;INTERVAL=banana", "keep", false, 1},
+	}
 	due := time.Date(2030, 1, 7, 10, 0, 0, 0, time.UTC)
 
 	for _, in := range inputs {
-		for _, route := range routes {
+		for _, route := range []string{"object", "collection"} {
 			body := func(uid, title string) string {
 				lines := []string{"DESCRIPTION:changed by " + in.id, "PRIORITY:2"}
 				if in.line != "" {
 					lines = append(lines, in.line)
 				}
-				todo := strings.Replace(rawTodo(uid, lines...), "SUMMARY:Reject set", "SUMMARY:"+title, 1)
-				return rawCalendar(todo)
+				return rawCalendar(strings.Replace(rawTodo(uid, lines...), "SUMMARY:Reject set", "SUMMARY:"+title, 1))
 			}
 			pathFor := func(uid string) string {
 				if route == "collection" {
@@ -434,34 +520,180 @@ func TestRRuleBaselinePUTDoesNotOwnRecurrence(t *testing.T) {
 
 			t.Run(in.id+" on an existing task via the "+route+" route", func(t *testing.T) {
 				e := setupTestEnv(t)
-				s := rbCreateSeries(t, e, "API series", due, "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR")
-				before := rbGET(t, e, s.Path)
-				rbAssertRule(t, before, s.UID, s.Rule)
+				s := rbCreateSeries(t, e, "API series", due, stored)
+				logged := rbLogCapture(t)
 
 				rec := caldavPUT(t, e, pathFor(s.UID), body(s.UID, "Changed "+in.id))
 				require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
 
-				stored := rbStoredByUID(t, s.UID)
-				assert.Equal(t, s.Rule, stored.Repeats, "the stored rule is untouched")
+				got := rbStoredByUID(t, s.UID)
+				switch in.existing {
+				case "keep":
+					assert.Equal(t, stored, got.Repeats, "the stored rule is untouched")
+					rbReadback(t, e, s.Path, s.UID, stored)
+				case "clear":
+					assert.Empty(t, got.Repeats, "the explicit empty RRULE cleared the rule")
+					rbReadback(t, e, s.Path, s.UID, "")
+				case "replace":
+					assert.Equal(t, replaced, got.Repeats, "the new rule replaced the old one")
+					rbReadback(t, e, s.Path, s.UID, replaced)
+				}
+				assert.Equal(t, in.logged, logged(), "the unreadable-rule diagnostic is logged once, only for an unreadable rule")
 				after := rbGET(t, e, s.Path)
-				rbAssertRule(t, after, s.UID, s.Rule)
 				rbAssertSummaryDue(t, after, s.UID, "Changed "+in.id, "20300105T100000Z") // the PUT itself replaced the summary and due
 				assert.Equal(t, []string{"changed by " + in.id}, rbVTodo(t, after, s.UID)["DESCRIPTION"], "and the description")
-				assert.Equal(t, int64(4), stored.Priority, "and the priority (VTODO PRIORITY:2 is Vikunja 4)")
+				assert.Equal(t, int64(4), got.Priority, "and the priority (VTODO PRIORITY:2 is Vikunja 4)")
 			})
 
 			t.Run(in.id+" on a fresh UID via the "+route+" route", func(t *testing.T) {
 				e := setupTestEnv(t)
+				logged := rbLogCapture(t)
 				const uid = "rb-fresh-uid"
 				rec := caldavPUT(t, e, pathFor(uid), body(uid, "Fresh "+in.id))
 				require.Equal(t, http.StatusCreated, rec.Code, "Body:\n%s", rec.Body.String())
-				assert.Empty(t, rbStoredByUID(t, uid).Repeats, "no recurrence is established")
-				got := rbGET(t, e, "/dav/projects/36/"+uid+".ics")
-				rbAssertSummaryDue(t, got, uid, "Fresh "+in.id, "20300105T100000Z")
-				rbAssertNoRule(t, got, uid)
+				path := "/dav/projects/36/" + uid + ".ics"
+				got := rbStoredByUID(t, uid)
+				if !in.fresh {
+					assert.Empty(t, got.Repeats, "no recurrence is established")
+					rbReadback(t, e, path, uid, "")
+				} else {
+					assert.Equal(t, replaced, got.Repeats)
+					rbReadback(t, e, path, uid, replaced)
+				}
+				rbAssertSummaryDue(t, rbGET(t, e, path), uid, "Fresh "+in.id, "20300105T100000Z")
+				assert.Equal(t, in.logged, logged())
 			})
 		}
 	}
+}
+
+// FR-002 with completion. Risk: the old daily schedule drives the advance although the same PUT
+// replaced it with a weekly one (wrong due date for the user).
+func TestRRuleBaselineReplacementDrivesCompletion(t *testing.T) {
+	e := setupTestEnv(t)
+	s := rbCreateSeries(t, e, "Replace and complete", rbUTC(1, 7, 10, 0), "FREQ=DAILY;INTERVAL=1")
+	rbComplete(t, e, s, "Replace and complete", func(b *VTodoBuilder) { b.ExtraProp("rrule:freq=weekly") })
+
+	task := rbStoredByUID(t, s.UID)
+	assert.False(t, task.Done, "an unbounded series reopens")
+	assert.Equal(t, rbUTC(1, 14, 10, 0), task.DueDate.UTC(), "advanced by the new weekly rule, not the old daily one")
+	assert.Equal(t, "FREQ=WEEKLY", task.Repeats)
+	rbReadback(t, e, s.Path, s.UID, "FREQ=WEEKLY")
+}
+
+// FR-002 echo. Risk: a client that PUTs back the rendering it read (which strips DTSTART and collapses
+// COUNT+UNTIL) loses stored raw data. I1: after another client's completion lowered COUNT, a stale
+// higher-COUNT echo in a title edit must not resurrect the consumed occurrence or drop DTSTART.
+func TestRRuleBaselineEchoKeepsRawRule(t *testing.T) {
+	for _, tc := range []struct{ name, raw, wantAfterEcho string }{
+		{"stored DTSTART", "DTSTART:20300107T100000Z\nRRULE:FREQ=DAILY;COUNT=3", "DTSTART:20300107T100000Z\nRRULE:FREQ=DAILY;COUNT=3"},
+		{"COUNT with UNTIL", "FREQ=DAILY;COUNT=5;UNTIL=20300301T000000Z", "FREQ=DAILY;COUNT=5;UNTIL=20300301T000000Z"},
+	} {
+		t.Run(tc.name+" survives a GET to PUT echo", func(t *testing.T) {
+			e := setupTestEnv(t)
+			s := rbCreateSeries(t, e, "Echo", rbUTC(1, 7, 10, 0), "FREQ=DAILY;INTERVAL=1")
+			rbSetStoredRule(t, s.UID, tc.raw)
+			read := rbVTodo(t, rbGET(t, e, s.Path), s.UID)
+			require.Len(t, read["RRULE"], 1)
+
+			put := NewVTodo(s.UID, "Echo edited").Due(rbUTC(1, 7, 10, 0)).ExtraProp("RRULE:" + read["RRULE"][0]).Build()
+			require.Equal(t, http.StatusNoContent, caldavPUT(t, e, s.Path, put).Code)
+			assert.Equal(t, tc.raw, rbStoredByUID(t, s.UID).Repeats, "the exact stored text is kept")
+			assert.Equal(t, "Echo edited", rbStoredByUID(t, s.UID).Title)
+			rbReadback(t, e, s.Path, s.UID, read["RRULE"][0])
+		})
+	}
+
+	t.Run("a stale higher-COUNT echo after a completion keeps the lowered COUNT and DTSTART", func(t *testing.T) {
+		e := setupTestEnv(t)
+		s := rbCreateSeries(t, e, "Stale echo", rbUTC(1, 7, 10, 0), "FREQ=DAILY;INTERVAL=1")
+		const raw = "DTSTART:20300107T100000Z\nRRULE:FREQ=DAILY;COUNT=3"
+		rbSetStoredRule(t, s.UID, raw)
+		cached := rbVTodo(t, rbGET(t, e, s.Path), s.UID)["RRULE"] // client A's cache: COUNT=3
+		require.Equal(t, []string{"FREQ=DAILY;COUNT=3"}, cached)
+
+		rbComplete(t, e, s, "Stale echo", nil) // client B consumes one occurrence
+		afterB := rbStoredByUID(t, s.UID)
+		require.Contains(t, afterB.Repeats, "COUNT=2")
+
+		put := NewVTodo(s.UID, "Stale echo edited").Due(afterB.DueDate.UTC()).ExtraProp("RRULE:" + cached[0]).Build()
+		require.Equal(t, http.StatusNoContent, caldavPUT(t, e, s.Path, put).Code)
+		got := rbStoredByUID(t, s.UID)
+		assert.Equal(t, "Stale echo edited", got.Title)
+		assert.Equal(t, afterB.Repeats, got.Repeats, "COUNT stays 2 and the DTSTART survives")
+		assert.Contains(t, got.Repeats, "DTSTART:20300107T100000Z")
+		rbReadback(t, e, s.Path, s.UID, "FREQ=DAILY;COUNT=2")
+	})
+}
+
+// FR-003. Risk: an explicit clear consumes an occurrence, reopens the task, or is ignored. The done
+// bucket row also shows the early done-bucket routing does not advance a cleared task.
+func TestRRuleBaselineExplicitClear(t *testing.T) {
+	due := rbUTC(1, 7, 10, 0)
+	for _, tc := range []struct {
+		name       string
+		complete   bool
+		doneBucket bool
+	}{
+		{"without completion", false, false},
+		{"with completion", true, false},
+		{"with completion and a configured done bucket", true, true},
+	} {
+		t.Run("lowercase empty rrule "+tc.name, func(t *testing.T) {
+			e := setupTestEnv(t)
+			if tc.doneBucket {
+				rbConfigureDoneBucket(t)
+			}
+			s := rbCreateSeries(t, e, "Clear", due, "FREQ=DAILY;INTERVAL=1")
+			remindAt := due.Add(-time.Hour)
+			rbSetAbsoluteReminder(t, s.UID, remindAt)
+
+			b := NewVTodo(s.UID, "Clear").Due(due).AlarmAbsolute(remindAt).ExtraProp("rrule:")
+			if tc.complete {
+				b.Status("COMPLETED")
+			}
+			require.Equal(t, http.StatusNoContent, caldavPUT(t, e, s.Path, b.Build()).Code)
+
+			got := rbStoredByUID(t, s.UID)
+			assert.Empty(t, got.Repeats, "the series ended")
+			assert.Equal(t, tc.complete, got.Done, "done exactly as sent")
+			assert.Equal(t, due, got.DueDate.UTC(), "no next occurrence")
+			require.Len(t, got.Reminders, 1)
+			assert.Equal(t, remindAt, got.Reminders[0].Reminder.UTC(), "the reminder is not rescheduled")
+			rbReadback(t, e, s.Path, s.UID, "")
+			for _, body := range []string{rbGET(t, e, s.Path), rbReportData(t, e, s.Path)} {
+				p := rbVTodo(t, body, s.UID)
+				assert.Equal(t, []string{due.Format(rbICalTime)}, p["DUE"])
+				if tc.complete {
+					assert.Equal(t, []string{"COMPLETED"}, p["STATUS"])
+				}
+			}
+		})
+	}
+}
+
+// FR-004. Risks: an unreadable rule that is parseable ICS clears or edits the series (duplicate FREQ,
+// COUNT=0 that would otherwise read as "no limit" and silently remove a bounded series' limit), or goes
+// unreported. Duplicate FREQ also completes: the preserved stored rule drives the advance.
+func TestRRuleBaselineUnreadablePreservesRule(t *testing.T) {
+	t.Run("duplicate FREQ with completion advances by the stored rule", func(t *testing.T) {
+		e := setupTestEnv(t)
+		s := rbCreateSeries(t, e, "Dup", rbUTC(1, 7, 10, 0), "FREQ=DAILY;COUNT=3")
+		logged := rbLogCapture(t)
+		rbComplete(t, e, s, "Dup", func(b *VTodoBuilder) { b.ExtraProp("RRULE:FREQ=DAILY;FREQ=WEEKLY") })
+		rbAssertReopened(t, e, s, rbUTC(1, 8, 10, 0), "FREQ=DAILY;COUNT=2")
+		assert.Equal(t, 1, logged())
+	})
+	t.Run("COUNT=0 keeps a bounded series' limit", func(t *testing.T) {
+		e := setupTestEnv(t)
+		s := rbCreateSeries(t, e, "Zero", rbUTC(1, 7, 10, 0), "FREQ=DAILY;COUNT=3")
+		logged := rbLogCapture(t)
+		put := NewVTodo(s.UID, "Zero edited").Due(rbUTC(1, 7, 10, 0)).ExtraProp("RRULE:FREQ=DAILY;COUNT=0").Build()
+		require.Equal(t, http.StatusNoContent, caldavPUT(t, e, s.Path, put).Code)
+		assert.Equal(t, "FREQ=DAILY;COUNT=3", rbStoredByUID(t, s.UID).Repeats)
+		rbReadback(t, e, s.Path, s.UID, "FREQ=DAILY;COUNT=3")
+		assert.Equal(t, 1, logged())
+	})
 }
 
 const rbICalTime = "20060102T150405Z"
@@ -500,6 +732,7 @@ func rbAssertReopened(t *testing.T, e *echo.Echo, s rbSeries, due time.Time, rul
 	assert.Equal(t, []string{rule}, p["RRULE"], "and the exact remaining rule")
 	assert.Empty(t, p["COMPLETED"], "a reopened task renders no COMPLETED")
 	assert.NotEqual(t, []string{"COMPLETED"}, p["STATUS"])
+	assert.Equal(t, []string{rule}, rbVTodo(t, rbReportData(t, e, s.Path), s.UID)["RRULE"], "and the REPORT shows the same rule")
 }
 
 // Two successive status-only completions advance an unexhausted series and reopen it each time.

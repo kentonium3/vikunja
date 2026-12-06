@@ -7,6 +7,8 @@ import {setupApiUrl} from '../../support/authenticateUser'
 import {createDefaultViews} from '../project/prepareProjects'
 import {BucketFactory} from '../../factories/bucket'
 import {TaskBucketFactory} from '../../factories/task_buckets'
+import {UserFactory} from '../../factories/user'
+import {UserProjectFactory} from '../../factories/users_project'
 
 // The user's time zone setting is the zone the browser and the API server run in, so the editor's
 // recurrence zone, its preview and the scheduler all agree.
@@ -560,6 +562,64 @@ test.describe('Task recurrence', () => {
 			// The next date the preview showed is the one completion moved the task to.
 			expect(new Date(refreshed.due_date!).toISOString()).toBe('2030-01-11T15:00:00.000Z')
 			expect(new Date(next!).toISOString()).toBe('2030-01-11T15:00:00.000Z')
+		})
+
+		// Adapted from upstream go-vikunja/vikunja#4362 (credit to its author), which put this Undo case
+		// beside the completion test: restore, reload, and read the persisted task back. Here the rule
+		// is RRULE COUNT=2, so completing lowers COUNT to 1 and Undo must bring back COUNT=2 and the date.
+		test('undo restores the previous occurrence and COUNT of a recurring task', async ({
+			authenticatedPage: page, apiContext, userToken,
+		}) => {
+			const originalDue = new Date('2030-01-10T15:00:00Z')
+			await createTask(1, originalDue, 'Daily twice', {repeats: 'FREQ=DAILY;COUNT=2'})
+			await openTask(page, 1)
+
+			const completed = waitForTaskPatch(page, 1)
+			await markDoneButton(page).click()
+			await expectPatchOk(completed)
+			const advanced = await getTaskV2(apiContext, userToken, 1)
+			expect(new Date(advanced.due_date!).toISOString()).toBe('2030-01-11T15:00:00.000Z')
+			expect(advanced.repeat?.count).toBe(1)
+
+			const undone = waitForTaskPatch(page, 1)
+			await page.locator('.global-notification').getByRole('button', {name: 'Undo'}).click()
+			await expectPatchOk(undone)
+			await page.reload()
+			await expect(markDoneButton(page)).toBeVisible()
+
+			const restored = await getTaskV2(apiContext, userToken, 1)
+			expect(restored.done).toBe(false)
+			expect(new Date(restored.due_date!).toISOString()).toBe(originalDue.toISOString())
+			expect(restored.repeat).toMatchObject({freq: 'daily', count: 2})
+		})
+
+		// Risk (post-merge review): Undo read the permission of the task on screen, so after moving to a
+		// read-only task it did nothing although the notification closed. Undo restores the task it completed.
+		test('undo restores the completed task after moving to a read-only task', async ({
+			authenticatedPage: page, apiContext, userToken, currentUser,
+		}) => {
+			const originalDue = new Date('2030-01-10T15:00:00Z')
+			await createTask(1, originalDue, 'Daily twice', {repeats: 'FREQ=DAILY;COUNT=2'})
+			const [owner] = await UserFactory.create(1, {id: 2}, false)
+			await ProjectFactory.create(1, {id: 2, title: 'Shared read-only', owner_id: owner.id}, false)
+			await UserProjectFactory.create(1, {project_id: 2, user_id: currentUser.id, permission: 0})
+			await TaskFactory.create(1, {id: 2, project_id: 2, title: 'Read-only task', created_by_id: owner.id}, false)
+			await openTask(page, 1)
+
+			const completed = waitForTaskPatch(page, 1)
+			await markDoneButton(page).click()
+			await expectPatchOk(completed)
+			await navigateInApp(page, '/tasks/2')
+			await expect(page.locator('.task-view h1')).toHaveText('Read-only task')
+
+			const undone = waitForTaskPatch(page, 1)
+			await page.locator('.global-notification').getByRole('button', {name: 'Undo'}).click()
+			await expectPatchOk(undone)
+
+			const restored = await getTaskV2(apiContext, userToken, 1)
+			expect(restored.done).toBe(false)
+			expect(new Date(restored.due_date!).toISOString()).toBe(originalDue.toISOString())
+			expect(restored.repeat).toMatchObject({freq: 'daily', count: 2})
 		})
 
 		test('choosing months in Custom reveals the day of the month', async ({
@@ -1123,6 +1183,7 @@ test.describe('Task recurrence', () => {
 		const REMINDER = {relative_to: 'due_date', relative_period: -3600}
 
 		async function checkThenUndo(page: Page, title: string) {
+			await recordPatchBodies(page)
 			const views = await createDefaultViews(1)
 			await page.goto(`/projects/1/${views[0].id}`)
 			const row = page.locator('.single-task').filter({hasText: title})
@@ -1130,7 +1191,15 @@ test.describe('Task recurrence', () => {
 			await row.locator('.fancy-checkbox').click()
 			await expectPatchOk(completed)
 			const toast = page.locator('.global-notification').filter({hasText: 'done'})
+			const undone = waitForTaskPatch(page, 1)
 			await toast.getByRole('button', {name: 'Undo'}).click()
+			await expectPatchOk(undone)
+			// Risk: a two-write Undo clears the rule first and can end the series if interrupted.
+			// The completion and the Undo are the only writes, and the Undo is the one restore directive.
+			const sent = await page.evaluate(() => (window as unknown as {__repeatTestPatches: {url: string, body: string}[]})
+				.__repeatTestPatches.filter(entry => new URL(entry.url).pathname === '/api/v2/tasks/1').map(entry => entry.body))
+			expect(sent).toHaveLength(2)
+			expect((JSON.parse(sent[1]!) as JsonPatchOp[]).map(op => op.path)).toEqual(['/completion_restore'])
 		}
 
 		async function expectRestored(apiContext: APIRequestContext, userToken: string, repeat: Record<string, unknown>) {

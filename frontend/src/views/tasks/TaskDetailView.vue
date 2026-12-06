@@ -572,6 +572,7 @@ import {
 	type TaskInput,
 	type WriteOutcome,
 } from '@/client/queries/taskMutations'
+import {useCompletionUndo} from '@/client/queries/taskCompletionUndo'
 import {useProjects} from '@/composables/useProjects'
 import {useAuthStore} from '@/stores/auth'
 import {useBaseStore} from '@/stores/base'
@@ -602,6 +603,7 @@ const {t} = useI18n({useScope: 'global'})
 
 const projectList = useProjects()
 const updateTask = useUpdateTaskMutation()
+const completionUndo = useCompletionUndo()
 const deleteTaskMutation = useDeleteTaskMutation()
 const restoreTaskMutation = useRestoreTaskMutation()
 const favoriteTask = useFavoriteTaskMutation()
@@ -614,6 +616,7 @@ const taskMutating = computed(() => [
 	favoriteTask,
 	duplicateTask,
 	markTaskRead,
+	completionUndo,
 ].some(mutation => mutation.isPending.value))
 const configStore = useConfigStore()
 const authStore = useAuthStore()
@@ -1056,7 +1059,7 @@ async function saveTask(
 		currentTask = klona(task.value)
 	}
 
-	if (!canWrite.value) {
+	if (!canWrite.value || completionUndo.isPending.value) {
 		return
 	}
 
@@ -1092,9 +1095,20 @@ async function saveTask(
 
 	let actions: MessageAction[] = []
 	if (undoCallback) {
+		// A recurring completion is undone with the server's record in one write (the approach of
+		// upstream #4362); the restored task shows only if the person is still on that task.
+		const restoreCompletion = completionUndo.callbackFor(saved, {
+			refetch: async () => saved.id === props.taskId ? (await taskQuery.refetch()).data : undefined,
+			enabled: () => saved.id !== props.taskId || (canWrite.value && !updateTask.isPending.value),
+			onRestored: restored => {
+				if (restored.id !== props.taskId || restored.id !== task.value.id) return
+				seedTask(mergeTask(task.value, restored))
+				revealSectionsWithData()
+			},
+		})
 		actions = [{
 			title: t('task.undo'),
-			callback: undoCallback,
+			callback: restoreCompletion ?? undoCallback,
 		}]
 	}
 	success({message: t('task.detail.updateSuccess')}, actions)
@@ -1140,6 +1154,10 @@ async function deleteTask() {
 }
 
 async function toggleTaskDone() {
+	if (!canWrite.value || completionUndo.isPending.value || updateTask.isPending.value) {
+		return false
+	}
+
 	const newTask = {
 		...task.value,
 		done: !task.value.done,
@@ -1153,6 +1171,7 @@ async function toggleTaskDone() {
 		newTask,
 		toggleTaskDone,
 	)
+	return true
 }
 
 async function markDoneAndGoBack() {
@@ -1162,7 +1181,7 @@ async function markDoneAndGoBack() {
 
 	// Keydown handlers bypass Vue's errorHandler, so surface save errors here.
 	try {
-		await toggleTaskDone()
+		if (!await toggleTaskDone()) return
 	} catch (e) {
 		error(e)
 		return
