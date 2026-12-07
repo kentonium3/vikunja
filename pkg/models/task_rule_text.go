@@ -222,7 +222,9 @@ func isValidatedRuleEcho(stored, canon string) bool {
 //     a nil repeat clears, an echoed one keeps. This is the frontend's clear path, whose PUT
 //     carries the echoed text and a nil repeat. The exact text is an echo without validation,
 //     so a stored rule a later policy rejects never fails an unrelated update; a respelled or
-//     stale-COUNT echo must first pass ValidateRuleText (isValidatedRuleEcho);
+//     stale-COUNT echo must first pass ValidateRuleText (isValidatedRuleEcho). A stored rule
+//     with no structured projection (it no longer parses) reads with a nil repeat, so a nil
+//     repeat with its echo is no intent to clear: the rule is kept (#182), and "" clears it;
 //   - "" clears, unless repeat changes the rule, which is refused as two conflicting intents;
 //   - changed text is validated (ValidateRuleText) and passed as the raw rule. A nil or echoed
 //     repeat drops out, so the text wins; a changed repeat is passed along and the resolver's
@@ -233,6 +235,9 @@ func resolveV2Repeat(stored string, repeat *TaskRepeat, raw string, text *string
 	}
 	stripped := stripRulePrefix(*text)
 	if stripped == stored {
+		if repeat == nil && stored != "" && taskRepeatFromRRule(stored) == nil {
+			return nil, stored, nil
+		}
 		return repeat, "", nil
 	}
 

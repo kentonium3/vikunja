@@ -58,7 +58,7 @@ func ruleTooLongForCountWriteBack(t *testing.T) string {
 	for i := 2; len(raw)+len(","+strconv.Itoa(i)) <= 499; i++ {
 		raw += "," + strconv.Itoa(i)
 	}
-	opt, err := rrule.StrToROption(raw)
+	opt, err := parseRuleText(raw)
 	require.NoError(t, err)
 	opt.Count--
 	require.Greater(t, len(opt.RRuleString()), maxRRuleLength, "the COUNT-1 serialisation must exceed the column")
@@ -74,7 +74,7 @@ func TestNextOccurrence_Reasons(t *testing.T) {
 	logNoOccurrenceInWindow = func(taskID int64) { logged = append(logged, taskID) }
 	t.Cleanup(func() { logNoOccurrenceInWindow = orig })
 
-	_, err := rrule.StrToROption("FREQ=MONTHLY;BYMONTHDAY=32")
+	_, err := parseRuleText("FREQ=MONTHLY;BYMONTHDAY=32")
 	require.NoError(t, err, "the outside_bounds rule must parse, so the bounds are what refuse it")
 
 	cases := []struct {
@@ -830,6 +830,17 @@ func TestNextOccurrenceUntil(t *testing.T) {
 			assertCompletionAgrees(t, in, res)
 		})
 	}
+}
+
+// TestNextOccurrenceStoredNonConformingRule guards the risk that rrule-go v1.11.0's strict
+// parsing (RFC 5545 section 3.3.10) stops a stored rule from advancing. CalDAV clients send
+// COUNT with UNTIL, which RFC 5545 forbids, and Vikunja stores it; such a task must still move
+// to its next occurrence.
+func TestNextOccurrenceStoredNonConformingRule(t *testing.T) {
+	due := time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)
+	in := nextOccurrenceInput{Rule: "FREQ=DAILY;COUNT=3;UNTIL=20261231T000000Z", Due: dated(due), Now: nextOccurrenceNow, Zone: time.UTC}
+	res := nextOccurrence(asStored(in))
+	assertResult(t, res, nextOccurrenceResult{Due: dated(due.AddDate(0, 0, 1))})
 }
 
 // --- chronological COUNT ---

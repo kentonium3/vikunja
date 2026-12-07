@@ -106,7 +106,9 @@ func parseRuleText(text string) (*rrule.ROption, error) {
 	if strings.TrimSpace(rest) != rest || strings.HasPrefix(rest, "RRULE:") {
 		return nil, fmt.Errorf("unknown RRULE property in %q", rest)
 	}
-	opt, err := rrule.StrToROption(rest)
+	// Lenient: from v1.11.0 rrule-go's default parse refuses RFC 5545-forbidden forms (such as
+	// COUNT with UNTIL, which CalDAV clients send); the lenient parser keeps v1.10.0's acceptance.
+	opt, err := rrule.Parser{Lenient: true}.ROption(rest, time.UTC)
 	if err != nil {
 		return nil, err
 	}

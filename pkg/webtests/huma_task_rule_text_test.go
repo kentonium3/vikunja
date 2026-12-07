@@ -147,13 +147,14 @@ func TestTaskRuleText_FrontendJSONPatchClear(t *testing.T) {
 }
 
 // TestTaskRuleText_TitleOnlyEditKeepsRule: a title edit echoes the rule text and the structured
-// projection, and the rule stays byte-identical, a read-only one included.
+// projection, and the rule stays byte-identical, a read-only one included. A stored rule that no
+// longer parses has no projection (repeat is null on read); the edit must not erase it (#182).
 func TestTaskRuleText_TitleOnlyEditKeepsRule(t *testing.T) {
 	edits := map[string]struct{ body, contentType string }{
 		"merge-patch title": {`{"title":"renamed"}`, ruleTextMerge},
 		"JSON Patch title":  {`[{"op":"replace","path":"/title","value":"renamed"}]`, ruleTextJSONPatch},
 	}
-	for ruleName, rule := range map[string]string{"representable": ruleTextDaily, "read-only": ruleTextEaster} {
+	for ruleName, rule := range map[string]string{"representable": ruleTextDaily, "read-only": ruleTextEaster, "legacy unparseable": "FREQ=FORTNIGHTLY"} {
 		for editName, edit := range edits {
 			t.Run(editName+" keeps a "+ruleName+" rule", func(t *testing.T) {
 				e, token := ruleTextSetup(t, rule)
@@ -164,6 +165,14 @@ func TestTaskRuleText_TitleOnlyEditKeepsRule(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestTaskRuleText_UnparseableRuleClearsWithEmptyText: a stored rule that no longer parses is
+// kept by an unchanged echo (#182), so an empty repeats_rrule must still clear it.
+func TestTaskRuleText_UnparseableRuleClearsWithEmptyText(t *testing.T) {
+	e, token := ruleTextSetup(t, "FREQ=FORTNIGHTLY")
+	ruleTextDo(t, e, http.MethodPatch, ruleTextTaskPath, `{"repeats_rrule":""}`, token, ruleTextMerge, http.StatusOK)
+	assert.Empty(t, storedRule(t, 1))
 }
 
 // TestTaskRuleText_StructuredEditWithEchoedText: a structured edit through PATCH carries the

@@ -185,7 +185,7 @@ func TestCheckRRuleBounds(t *testing.T) {
 	for _, rule := range accepted {
 		t.Run("accepts "+rule, func(t *testing.T) {
 			skipUnlessFitsPlatformInt(t, rule)
-			opt, err := rrule.StrToROption(rule)
+			opt, err := parseRuleText(rule)
 			require.NoError(t, err)
 			assert.NoError(t, checkRRuleBounds(opt))
 		})
@@ -243,7 +243,7 @@ func TestCheckRRuleBounds(t *testing.T) {
 	for rule, part := range rejected {
 		t.Run("rejects "+rule[:min(len(rule), 60)], func(t *testing.T) {
 			skipUnlessFitsPlatformInt(t, rule)
-			opt, err := rrule.StrToROption(rule)
+			opt, err := parseRuleText(rule)
 			require.NoError(t, err)
 			err = checkRRuleBounds(opt)
 			require.Error(t, err)
@@ -467,7 +467,7 @@ func TestEngineBoundsStoredRules(t *testing.T) {
 			"FREQ=MONTHLY;BYDAY=MO;BYMONTH=2;BYMONTHDAY=30;BYHOUR=" + fullList(0, 23) + ";BYMINUTE=" + fullList(0, 12) + ";BYSETPOS=" + fullList(1, 10),
 			"FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;BYHOUR=" + fullList(0, 23) + ";BYMINUTE=0;BYSETPOS=" + fullList(1, 10),
 		} {
-			opt, err := rrule.StrToROption(rule)
+			opt, err := parseRuleText(rule)
 			require.NoError(t, err)
 			require.NoError(t, checkRRuleWriteLimits(opt), "the rule is in bounds")
 			start := time.Now()
