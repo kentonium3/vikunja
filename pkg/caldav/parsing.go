@@ -229,6 +229,7 @@ func taskTodo(t *models.Task) *Todo {
 	}
 
 	return &Todo{
+		source:      t,
 		Timestamp:   t.Updated,
 		UID:         t.UID,
 		Summary:     t.Title,
@@ -244,8 +245,7 @@ func taskTodo(t *models.Task) *Todo {
 		Updated:     t.Updated,
 		DueDate:     t.DueDate,
 		Duration:    duration,
-		RepeatAfter: t.RepeatAfter,
-		RepeatMode:  t.RepeatMode,
+		Repeats:     t.Repeats,
 		Alarms:      alarms,
 		Relations:   relations,
 	}
@@ -276,6 +276,7 @@ type ParsedTodo struct {
 	*models.Task
 	// Owned properties whose value the parser cannot read; a PUT keeps them.
 	unreadable unreadableProperties
+	rrule      rruleOwnership
 }
 
 type unreadableProperties struct {
@@ -285,6 +286,30 @@ type unreadableProperties struct {
 // A present property whose non-empty value parsed to nothing.
 func unreadableDate(prop ics.IANAProperty, present bool, parsed time.Time) bool {
 	return present && prop.Value != "" && parsed.IsZero()
+}
+
+// ErrUnsupportedRecurrenceSet is the refusal of a calendar whose task components carry EXDATE, RDATE or
+// RECURRENCE-ID. Recurrence is server-owned, so a recurrence set cannot be stored or honoured.
+// RFC 4791 §5.3.2.1 CALDAV:valid-calendar-object-resource.
+var ErrUnsupportedRecurrenceSet = errors.New("caldav: EXDATE, RDATE and RECURRENCE-ID are not supported on tasks")
+
+// rejectUnsupportedRecurrenceSets refuses any VTODO that carries one of those properties, even with an
+// empty value, in any component and in either master/exception order. VTIMEZONE observances may carry
+// RDATE and are not VTODO components, so they are never inspected here.
+func rejectUnsupportedRecurrenceSets(cal *ics.Calendar) error {
+	for _, comp := range cal.Components {
+		vTodo, ok := comp.(*ics.VTodo)
+		if !ok {
+			continue
+		}
+		for _, prop := range vTodo.UnknownPropertiesIANAProperties() {
+			switch strings.ToUpper(prop.IANAToken) {
+			case "EXDATE", "RDATE", "RECURRENCE-ID":
+				return ErrUnsupportedRecurrenceSet
+			}
+		}
+	}
+	return nil
 }
 
 var errUnqueryableUID = errors.New("caldav: a UID holds NUL or invalid UTF-8")
@@ -308,6 +333,11 @@ func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 	}
 	if len(parsed.Components) == 0 {
 		return nil, errors.New("VTODO element does seem not contain any components")
+	}
+	// The whole calendar is inspected before any VTODO is selected, so a recurrence set in a later
+	// component or an exception-only calendar is refused before anything is stored.
+	if err = rejectUnsupportedRecurrenceSets(parsed); err != nil {
+		return nil, err
 	}
 	var vTodo *ics.VTodo
 	for _, comp := range parsed.Components {
@@ -449,6 +479,8 @@ func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 		DoneAt:      caldavTimeToTimestamp(task["COMPLETED"]),
 		HexColor:    hexColor,
 	}
+	ownership := classifyRRule(vTodo, uidValue)
+	vTask.Repeats = ownership.createRule()
 
 	for _, c := range relations {
 		if !queryableUID(c.Value) {
@@ -499,7 +531,8 @@ func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 	}
 
 	return &ParsedTodo{
-		Task: vTask,
+		Task:  vTask,
+		rrule: ownership,
 		unreadable: unreadableProperties{
 			due:   unreadableDate(dueProp, hasDue, dueDate),
 			start: unreadableDate(dtStartProp, hasDTStart, startDate),

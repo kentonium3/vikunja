@@ -546,7 +546,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 
 	s := db.NewSession()
 	_, err := s.ID(int64(40)).
-		Cols("done", "priority", "hex_color", "start_date", "end_date", "percent_done", "repeat_after").
+		Cols("done", "priority", "hex_color", "start_date", "end_date", "percent_done", "repeats").
 		Update(&models.Task{
 			Done:        true,
 			Priority:    3,
@@ -554,7 +554,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 			StartDate:   time.Date(2023, 2, 1, 9, 0, 0, 0, time.UTC),
 			EndDate:     time.Date(2023, 2, 2, 9, 0, 0, 0, time.UTC),
 			PercentDone: 0.5,
-			RepeatAfter: 86400,
+			Repeats:     "FREQ=DAILY;INTERVAL=1",
 		})
 	require.NoError(t, err)
 	label := &models.Label{
@@ -634,7 +634,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	assert.Equal(t, int64(42), after.RelatedTasks[models.RelationKindSubtask][0].ID)
 	// Never rendered, so never the body's to clear.
 	assert.InDelta(t, 0.5, after.PercentDone, 0.0001)
-	assert.Equal(t, int64(86400), after.RepeatAfter)
+	assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 	require.Len(t, after.Assignees, 1)
 	assert.Equal(t, testuser15.ID, after.Assignees[0].ID)
 	assert.True(t, after.IsFavorite)
@@ -915,7 +915,7 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := setupTestEnv(t)
 			s := db.NewSession()
-			_, err := s.ID(int64(40)).Cols("repeat_after").Update(&models.Task{RepeatAfter: 86400})
+			_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
 			require.NoError(t, err)
 			require.NoError(t, s.Commit())
 			s.Close()
@@ -927,7 +927,7 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
 			after := storedTask(t, "uid-caldav-test")
 			assert.False(t, after.Done)
-			assert.Equal(t, int64(86400), after.RepeatAfter)
+			assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 			assert.True(t, after.DueDate.After(before), "due date %s, was %s", after.DueDate, before)
 		})
 	}
