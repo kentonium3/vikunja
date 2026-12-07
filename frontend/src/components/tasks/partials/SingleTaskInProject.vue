@@ -134,7 +134,8 @@
 						<Icon icon="align-left" />
 					</span>
 					<span
-						v-if="isRepeating"
+						v-if="taskIsRepeating"
+						v-tooltip="repeatTooltip"
 						class="project-task-icon"
 					>
 						<Icon icon="history" />
@@ -242,12 +243,15 @@ import {success} from '@/message'
 import {useProjects} from '@/composables/useProjects'
 import {useCurrentProject} from '@/composables/useCurrentProject'
 import {useUpdateTaskMutation, useFavoriteTaskMutation} from '@/client/queries/taskMutations'
+import {useCompletionUndo} from '@/client/queries/taskCompletionUndo'
 import AssigneeList from '@/components/tasks/partials/AssigneeList.vue'
 import {useIntervalFn} from '@vueuse/core'
 import {playPopSound} from '@/helpers/playPop'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
-import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import {useGlobalNow} from '@/composables/useGlobalNow'
+import {dueDateOf, isRepeating, recurrenceZone} from '@/helpers/rrule'
+import {describeRepeatRule} from '@/helpers/rruleDescribe'
+import {useAuthStore} from '@/stores/auth'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
 
 const props = withDefaults(defineProps<{
@@ -277,9 +281,19 @@ function getTaskById(taskId: number | undefined): ITask | undefined {
 	return props.allTasks.find(t => t.id === taskId)
 }
 
-const {t} = useI18n({useScope: 'global'})
+const {t, locale} = useI18n({useScope: 'global'})
+const authStore = useAuthStore()
 
 const task = computed(() => props.theTask)
+
+const taskIsRepeating = computed(() => isRepeating(task.value.repeat))
+const repeatTooltip = computed(() => describeRepeatRule(task.value.repeat, {
+	t: (key, params, plural) => plural === undefined ? t(key, params ?? {}) : t(key, params ?? {}, plural),
+	locale: locale.value,
+	weekStart: authStore.settings.week_start ?? 0,
+	zone: recurrenceZone(authStore.settings),
+	dueDate: dueDateOf(task.value),
+}))
 
 const parentTree = inject(subtaskTreeKey, null)
 const subtaskTree = {
@@ -299,10 +313,6 @@ function claimSubtaskExpansion(taskId: number | undefined): boolean {
 }
 // eslint-disable-next-line vue/no-setup-props-reactivity-loss -- claim is intentionally fixed per instance
 const expandsSubtasks = claimSubtaskExpansion(props.theTask.id)
-
-const isRepeating = computed(() => (task.value.repeat_after ?? 0) > 0
-	|| ((task.value.repeat_after ?? 0) === 0
-		&& task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH))
 
 const projectList = useProjects()
 const updateTask = useUpdateTaskMutation(true)
@@ -349,19 +359,13 @@ const isOverdue = computed(() => (
 	new Date(task.value.due_date ?? 0).getTime() <= now.value.getTime()
 ))
 
-let oldTask: ITask
+const completionUndo = useCompletionUndo()
 
-async function markAsDone(checked: boolean, wasReverted: boolean = false) {
-	if (!wasReverted) oldTask = {...task.value}
-
+async function markAsDone(checked: boolean, undoing = false) {
 	// Fire the request immediately and with the intended done value snapshotted, so a re-render or
 	// teardown during the animation delay can neither drop the save nor make it send a stale state.
-	const source = wasReverted && isRepeating.value ? oldTask : task.value
-	const updatePromise = updateTask.mutateAsync({
-		...source,
-		id: source.id!,
-		done: checked,
-	}).catch(() => undefined)
+	const source = {...task.value}
+	const updatePromise = updateTask.mutateAsync({...source, id: source.id!, done: checked}).catch(() => undefined)
 
 	const finish = async () => {
 		const newTask = await updatePromise
@@ -369,7 +373,7 @@ async function markAsDone(checked: boolean, wasReverted: boolean = false) {
 
 		updateDueDate()
 
-		if (wasReverted) {
+		if (undoing) {
 			return
 		}
 
@@ -379,13 +383,16 @@ async function markAsDone(checked: boolean, wasReverted: boolean = false) {
 		emit('taskUpdated', newTask)
 
 		let message = t('task.doneSuccess')
-		if (!task.value.done && !isRepeating.value) {
+		if (!task.value.done && !taskIsRepeating.value) {
 			message = t('task.undoneSuccess')
 		}
 
+		// A recurring completion is undone with the server's own record in one write; any other
+		// completion is undone by the opposite check.
 		success({message}, [{
 			title: t('task.undo'),
-			callback: () => undoDone(checked),
+			callback: completionUndo.callbackFor(newTask, {enabled: () => !updateTask.isPending.value})
+				?? (() => markAsDone(!checked, true)),
 		}])
 	}
 
@@ -394,10 +401,6 @@ async function markAsDone(checked: boolean, wasReverted: boolean = false) {
 	} else {
 		await finish() // Don't delay it when un-marking it as it doesn't have an animation the other way around
 	}
-}
-
-function undoDone(checked: boolean) {
-	markAsDone(!checked, true)
 }
 
 async function toggleFavorite() {
