@@ -540,7 +540,9 @@ func storedTask(t *testing.T, uid string) *models.Task {
 	return tasks[0]
 }
 
-// What the VTODO renders and the body omits is cleared, what it never renders is kept.
+// What the VTODO renders and the body omits is cleared, what it never renders is kept. Labels are the
+// exception: an absent CATEGORIES keeps them (clients without a label view never send it) and only an
+// explicit empty CATEGORIES: clears them (TestPUTReplacesLabels).
 func TestPUTReplacesTheRepresentation(t *testing.T) {
 	e := setupTestEnv(t)
 
@@ -626,7 +628,8 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	assert.True(t, after.StartDate.IsZero(), "start date %s", after.StartDate)
 	assert.True(t, after.EndDate.IsZero(), "end date %s", after.EndDate)
 	assert.Empty(t, after.Reminders)
-	assert.Empty(t, after.Labels)
+	assert.ElementsMatch(t, labelTitlesOf(before.Labels), labelTitlesOf(after.Labels))
+	assert.Contains(t, labelTitlesOf(after.Labels), "replaced-label")
 	assert.Empty(t, after.RelatedTasks[models.RelationKindParenttask])
 
 	// CHILD lines mirror the children's PARENT lines, which clients often send alone.
@@ -651,6 +654,10 @@ func TestPUTReplacesLabels(t *testing.T) {
 	labels := storedTask(t, "put-labels").Labels
 	require.Len(t, labels, 1)
 	assert.Equal(t, "tag3", labels[0].Title)
+
+	// Only an explicit empty CATEGORIES clears; an absent one keeps (TestPUTReplacesTheRepresentation).
+	require.Equal(t, http.StatusNoContent, caldavPUT(t, e, path, NewVTodo("put-labels", "Labels").ExtraProp("CATEGORIES:").Build()).Code)
+	assert.Empty(t, storedTask(t, "put-labels").Labels)
 }
 
 // A numeric title once turned the label lookup into an ID search.
@@ -931,4 +938,12 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 			assert.True(t, after.DueDate.After(before), "due date %s, was %s", after.DueDate, before)
 		})
 	}
+}
+
+func labelTitlesOf(labels []*models.Label) []string {
+	titles := make([]string, 0, len(labels))
+	for _, label := range labels {
+		titles = append(titles, label.Title)
+	}
+	return titles
 }

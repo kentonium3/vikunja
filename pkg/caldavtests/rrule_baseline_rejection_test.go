@@ -332,14 +332,20 @@ func rbAssertControlApplied(t *testing.T, e *echo.Echo, v rbVariant, family stri
 }
 
 // rbAssertPlainControlApplied reads back a control that carries only a title and a due date: the
-// omitted labels, relations and alarms are replaced by nothing, and a seeded recurrence is untouched.
+// omitted relations and alarms are replaced by nothing, while an update keeps the seeded labels
+// (an absent CATEGORIES leaves them alone) and a seeded recurrence is untouched.
 func rbAssertPlainControlApplied(t *testing.T, e *echo.Echo, v rbVariant, later bool) {
 	t.Helper()
 	body := getBody(t, e, "/dav/projects/36/"+v.uid()+".ics")
 	p := rbVTodo(t, body, v.uid())
 	assert.Equal(t, []string{"Reject set"}, p["SUMMARY"])
 	assert.Equal(t, []string{"20300105T100000Z"}, p["DUE"], "the requested due date")
-	assert.Empty(t, p["CATEGORIES"], "no label was requested")
+	if v.op == "update" {
+		require.Len(t, p["CATEGORIES"], 1, "an update that omits CATEGORIES keeps the stored labels")
+		assert.Contains(t, strings.Split(p["CATEGORIES"][0], ","), rbSeedLabel)
+	} else {
+		assert.Empty(t, p["CATEGORIES"], "no label was requested")
+	}
 	assert.Empty(t, p["RELATED-TO"], "no relation was requested")
 	assert.NotContains(t, body, "BEGIN:VALARM", "no alarm was requested")
 	if v.op == "update" {
