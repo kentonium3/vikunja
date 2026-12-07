@@ -14,29 +14,23 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-package caldav
+package apiv2
 
-import "testing"
+import (
+	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/web"
 
-func Test_getRruleFromInterval(t *testing.T) {
-	tests := []struct {
-		name         string
-		interval     int64
-		wantFreq     string
-		wantInterval int64
-	}{
-		{"seconds", 435, "SECONDLY", 435},
-		{"minutes", 120, "MINUTELY", 2},
-		{"hours", 7200, "HOURLY", 2},
-		{"daily", 86400, "DAILY", 1},
-		{"weekly", 1209600, "WEEKLY", 2},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			gotFreq, gotInterval := getRruleFromInterval(tt.interval)
-			if gotFreq != tt.wantFreq || gotInterval != tt.wantInterval {
-				t.Errorf("getRruleFromInterval() = %s,%d; want %s,%d", gotFreq, gotInterval, tt.wantFreq, tt.wantInterval)
-			}
-		})
-	}
+	"xorm.io/xorm"
+)
+
+// completionRestoreTask is the CObject of a v2 single-task update that carries completion_restore:
+// the task, whose permission checks (CanUpdate included) and write response are the ordinary
+// ones, with the model's conditional restore as its Update.
+type completionRestoreTask struct {
+	*models.Task
+	record *models.TaskCompletionRecord
+}
+
+func (t *completionRestoreTask) Update(s *xorm.Session, a web.Auth) error {
+	return t.RestoreCompletion(s, a, t.record)
 }

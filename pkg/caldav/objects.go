@@ -361,8 +361,12 @@ func (o *objectUpdate) Update(s *xorm.Session, a web.Auth) (err error) {
 	if err := o.Task.Update(s, a); err != nil {
 		return err
 	}
-	if err := o.SetLabelsByTitle(s, a, labelTitles(o.parsed.Labels)); err != nil {
-		return err
+	// nil = CATEGORIES absent: leave labels alone, since clients without a label view never send it;
+	// an empty, non-nil slice is an explicit clear.
+	if o.parsed.Labels != nil {
+		if err := o.SetLabelsByTitle(s, a, labelTitles(o.parsed.Labels)); err != nil {
+			return err
+		}
 	}
 	o.relationsChanged, err = o.SetRelatedTasksByUID(s, a, ownedRelations(o.parsed.Task))
 	return err

@@ -903,7 +903,7 @@ func TestGetCaldavTodosForTasks(t *testing.T) {
 							Updated:     time.Unix(1543626725, 0).In(config.GetTimeZone()),
 							Done:        true,
 							DoneAt:      time.Unix(1543626726, 0).In(config.GetTimeZone()),
-							RepeatAfter: 86400,
+							Repeats:     "FREQ=DAILY;INTERVAL=1",
 							Labels: []*models.Label{
 								{
 									ID:    1,
@@ -972,14 +972,14 @@ END:VCALENDAR`,
 				tasks: []*models.TaskWithComments{
 					{
 						Task: models.Task{
-							Title:       "Task 1",
-							UID:         "randomuid",
-							Done:        false,
-							DoneAt:      time.Unix(1543626726, 0).In(config.GetTimeZone()),
-							Created:     time.Unix(1543626721, 0).In(config.GetTimeZone()),
-							Updated:     time.Unix(1543626725, 0).In(config.GetTimeZone()),
-							DueDate:     time.Unix(1543626722, 0).In(config.GetTimeZone()),
-							RepeatAfter: 86400,
+							Title:   "Task 1",
+							UID:     "randomuid",
+							Done:    false,
+							DoneAt:  time.Unix(1543626726, 0).In(config.GetTimeZone()),
+							Created: time.Unix(1543626721, 0).In(config.GetTimeZone()),
+							Updated: time.Unix(1543626725, 0).In(config.GetTimeZone()),
+							DueDate: time.Unix(1543626722, 0).In(config.GetTimeZone()),
+							Repeats: "FREQ=DAILY;INTERVAL=1",
 						},
 					},
 				},

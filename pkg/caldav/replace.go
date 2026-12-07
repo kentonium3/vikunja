@@ -24,7 +24,7 @@ import (
 	"xorm.io/xorm"
 )
 
-// A PUT replaces what the renderer writes, absent fields included; RRULE is never parsed, so recurrence stays server-owned.
+// A PUT replaces what the renderer writes, absent fields included; RRULE is the exception: its four-state decision goes to the model.
 // A task needs a title, so an absent SUMMARY keeps the stored one, as on main.
 func replaceOwnedFields(stored *models.Task, parsed *ParsedTodo) {
 	if parsed.Title != "" {
@@ -46,6 +46,7 @@ func replaceOwnedFields(stored *models.Task, parsed *ParsedTodo) {
 		stored.HexColor = parsed.HexColor
 	}
 	stored.Reminders = parsed.Reminders
+	parsed.rrule.apply(stored)
 }
 
 // CHILD lines only mirror the children's PARENT lines, which clients often send alone, so subtasks are replaced only when named.
