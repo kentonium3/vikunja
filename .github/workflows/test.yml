@@ -50,7 +50,7 @@ jobs:
           args: -c .golangci.budget.yml
 
   api-v2-compat:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.repository == 'go-vikunja/vikunja'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,7 +80,7 @@ jobs:
           exit "$status"
 
   api-v1-frozen:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.repository == 'go-vikunja/vikunja'
     runs-on: ubuntu-latest
     permissions:
       contents: read

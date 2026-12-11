@@ -59,8 +59,9 @@ func walkSchema(s *jsonschema.Schema, path string, visit func(path string, s *js
 	}
 }
 
-// Largest real schema is ~4.5 KB; before read-only stripping it was 125 KB.
-const maxInputSchemaBytes = 7000
+// Largest real schema is ~14 KB (tasks_update, with the fork's structured repeat rule); before
+// read-only stripping it was 125 KB.
+const maxInputSchemaBytes = 16000
 
 func TestRealTools_InputSchemasHaveNoReadOnlyProperties(t *testing.T) {
 	for name, tl := range realTools(t) {

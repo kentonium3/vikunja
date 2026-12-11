@@ -22,6 +22,7 @@ import (
 	"math"
 	"net/http"
 	"testing"
+	"time"
 
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/models"
@@ -79,7 +80,7 @@ func TestKaneoAssets(t *testing.T) {
 	md := image + "\n\n" + doc + "\n\n![outside](https://example.com/image.jpg)\n\n![blank](/api/asset/empty)\n\n![lost](/api/asset/missing)\n\n![private](/api/asset/denied)\n\n`![sample](/api/asset/in-code)`"
 	in := &task{ID: "a", Title: "Post", Description: md, Comments: []comment{{Content: image + "\n\n" + doc}}}
 	spool := testSpool(t)
-	ps, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: []*task{in}}}}}, c, spool, unlimitedStorage)
+	ps, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: []*task{in}}}}}, c, spool, unlimitedStorage, time.UTC)
 	require.NoError(t, err)
 	result := ps[1].Tasks[0]
 	require.Len(t, result.Attachments, 3)
@@ -105,7 +106,7 @@ func TestKaneoAssetsSubpath(t *testing.T) {
 	require.NoError(t, err)
 	in := &task{ID: "a", Title: "Post", Description: "![shot](https://kaneo.example/kaneo/api/asset/pic)"}
 	spool := testSpool(t)
-	ps, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: []*task{in}}}}}, c, spool, unlimitedStorage)
+	ps, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: []*task{in}}}}}, c, spool, unlimitedStorage, time.UTC)
 	require.NoError(t, err)
 	require.Len(t, ps[1].Tasks[0].Attachments, 1)
 	require.Equal(t, "image", spooledContent(t, spool, ps[1].Tasks[0].Attachments[0]))
@@ -122,7 +123,7 @@ func TestKaneoAssetAcrossTasks(t *testing.T) {
 		tasks = append(tasks, &task{ID: id, Title: id, Description: "![file](/api/asset/pic)"})
 	}
 	spool := testSpool(t)
-	ps, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: tasks}}}}, c, spool, unlimitedStorage)
+	ps, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: tasks}}}}, c, spool, unlimitedStorage, time.UTC)
 	require.NoError(t, err)
 	require.Equal(t, 2, calls)
 	first, second := ps[1].Tasks[0], ps[1].Tasks[1]
@@ -132,7 +133,7 @@ func TestKaneoAssetAcrossTasks(t *testing.T) {
 	require.Equal(t, "image", spooledContent(t, spool, first.Attachments[0]))
 	require.Equal(t, "image", spooledContent(t, spool, second.Attachments[0]))
 
-	_, err = convert([]workspace{{Name: "w", Projects: []project{{Tasks: tasks}}}}, c, testSpool(t), 9)
+	_, err = convert([]workspace{{Name: "w", Projects: []project{{Tasks: tasks}}}}, c, testSpool(t), 9, time.UTC)
 	require.ErrorAs(t, err, new(*migration.ErrImportBudgetExceeded))
 }
 
@@ -144,7 +145,7 @@ func TestKaneoAssetsCountAgainstItemLimit(t *testing.T) {
 	t.Cleanup(func() { config.MigrationMaxItems.Set(old) })
 	config.MigrationMaxItems.Set(1)
 	in := &task{ID: "a", Title: "Post", Description: "![one](/api/asset/one)\n\n![two](/api/asset/two)"}
-	_, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: []*task{in}}}}}, c, testSpool(t), unlimitedStorage)
+	_, err := convert([]workspace{{Name: "w", Projects: []project{{Tasks: []*task{in}}}}}, c, testSpool(t), unlimitedStorage, time.UTC)
 	require.ErrorAs(t, err, new(*migration.ErrImportItemLimitExceeded))
 }
 
@@ -153,7 +154,7 @@ func TestKaneoLinkifiesBareURLs(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	in := &task{ID: "a", Title: "Post", Description: "See https://example.org/docs", Comments: []comment{{Content: "See https://example.org/help"}}}
-	ps, err := convert([]workspace{{Name: "w", Description: "See https://example.org/ws", Projects: []project{{Tasks: []*task{in}}}}}, c, testSpool(t), unlimitedStorage)
+	ps, err := convert([]workspace{{Name: "w", Description: "See https://example.org/ws", Projects: []project{{Tasks: []*task{in}}}}}, c, testSpool(t), unlimitedStorage, time.UTC)
 	require.NoError(t, err)
 	require.Contains(t, ps[0].Description, `<a href="https://example.org/ws">https://example.org/ws</a>`)
 	result := ps[1].Tasks[0]
