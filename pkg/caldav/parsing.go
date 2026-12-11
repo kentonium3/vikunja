@@ -17,9 +17,11 @@
 package caldav
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -226,6 +228,10 @@ func taskTodo(t *models.Task) *Todo {
 			})
 		}
 	}
+	// The ETag hashes the render, so relations need a fixed order rather than map order.
+	slices.SortFunc(relations, func(a, b Relation) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.UID, b.UID))
+	})
 
 	return &Todo{
 		source:      t,
