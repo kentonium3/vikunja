@@ -18,12 +18,19 @@ package kaneo
 
 import (
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/user"
+	"github.com/kentonium3/rrule-go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -65,4 +72,76 @@ func TestKaneoMigrate(t *testing.T) {
 	}
 	db.AssertExists(t, "task_relations", map[string]any{"task_id": child.ID, "other_task_id": parent.ID, "relation_kind": "parenttask"}, false)
 	db.AssertExists(t, "label_tasks", map[string]any{"task_id": parent.ID}, false)
+}
+
+// TestKaneoMigrateUsesOwnerZone goes through Migrate: a stored New York owner on a UTC server. The monthly
+// task is due 2031-02-01T01:00:00Z, which is January 31 at 20:00 in New York, so it must keep landing on
+// the month's last day. Reading the due day in the server zone would give the first of the month and no
+// clamping. The unsupported monthly interval 2 is imported without recurrence.
+func TestKaneoMigrateUsesOwnerZone(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	config.ServiceTimeZone.Set("UTC")
+	t.Cleanup(func() { config.ServiceTimeZone.Set("GMT") })
+
+	s := db.NewSession()
+	defer s.Close()
+	_, err := s.ID(1).Cols("timezone").Update(&user.User{Timezone: "America/New_York"})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+
+	upstream := fixtureServer(t)
+	const original = `"dueDate": "2027-01-02T09:00:00.000Z"`
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, upstream.URL+r.URL.RequestURI(), nil) //nolint:gosec // Local fixture server.
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req) //nolint:gosec // Local fixture server.
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if !assert.NoError(t, err) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		text := string(body)
+		if at := strings.Index(text, `"title": "monthly 1"`); at >= 0 {
+			head, tail, _ := strings.Cut(text[at:], original)
+			text = text[:at] + head + `"dueDate": "2031-02-01T01:00:00.000Z"` + tail
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write([]byte(text))
+	}))
+	t.Cleanup(proxy.Close)
+
+	m := Migrator{URL: proxy.URL, Token: "key"}
+	require.NoError(t, m.Migrate(&user.User{ID: 1}))
+
+	monthly := &models.Task{}
+	found, err := s.Where("title = ?", "monthly 1").Get(monthly)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=28,29,30,31;BYSETPOS=-1", monthly.Repeats)
+
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	opt, err := rrule.StrToROption(monthly.Repeats)
+	require.NoError(t, err)
+	opt.Dtstart = monthly.DueDate.In(ny)
+	rule, err := rrule.NewRRule(*opt)
+	require.NoError(t, err)
+	next := rule.After(monthly.DueDate, false).In(ny)
+	require.Equal(t, time.Date(2031, time.February, 28, 20, 0, 0, 0, ny), next)
+
+	unsupported := &models.Task{}
+	found, err = s.Where("title = ?", "monthly 2").Get(unsupported)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Empty(t, unsupported.Repeats)
 }

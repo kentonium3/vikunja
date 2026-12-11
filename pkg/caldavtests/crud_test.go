@@ -590,13 +590,15 @@ func storedTask(t *testing.T, uid string) *models.Task {
 	return tasks[0]
 }
 
-// What the VTODO renders and the body omits is cleared, what it never renders is kept.
+// What the VTODO renders and the body omits is cleared, what it never renders is kept. Labels are the
+// exception: an absent CATEGORIES keeps them (clients without a label view never send it) and only an
+// explicit empty CATEGORIES: clears them (TestPUTReplacesLabels).
 func TestPUTReplacesTheRepresentation(t *testing.T) {
 	e := setupTestEnv(t)
 
 	s := db.NewSession()
 	_, err := s.ID(int64(40)).
-		Cols("done", "priority", "hex_color", "start_date", "end_date", "percent_done", "repeat_after").
+		Cols("done", "priority", "hex_color", "start_date", "end_date", "percent_done", "repeats").
 		Update(&models.Task{
 			Done:        true,
 			Priority:    3,
@@ -604,7 +606,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 			StartDate:   time.Date(2023, 2, 1, 9, 0, 0, 0, time.UTC),
 			EndDate:     time.Date(2023, 2, 2, 9, 0, 0, 0, time.UTC),
 			PercentDone: 0.5,
-			RepeatAfter: 86400,
+			Repeats:     "FREQ=DAILY;INTERVAL=1",
 		})
 	require.NoError(t, err)
 	label := &models.Label{
@@ -675,7 +677,8 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	assert.True(t, after.DueDate.IsZero(), "due date %s", after.DueDate)
 	assert.True(t, after.StartDate.IsZero(), "start date %s", after.StartDate)
 	assert.Empty(t, after.Reminders)
-	assert.Empty(t, after.Labels)
+	assert.ElementsMatch(t, labelTitlesOf(before.Labels), labelTitlesOf(after.Labels))
+	assert.Contains(t, labelTitlesOf(after.Labels), "replaced-label")
 	assert.Empty(t, after.RelatedTasks[models.RelationKindParenttask])
 
 	// CHILD lines mirror the children's PARENT lines, which clients often send alone.
@@ -684,7 +687,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	// Never rendered, so never the body's to clear. The end has a DUE beside it, which excludes DURATION.
 	assert.True(t, after.EndDate.Equal(before.EndDate), "end date %s", after.EndDate)
 	assert.InDelta(t, 0.5, after.PercentDone, 0.0001)
-	assert.Equal(t, int64(86400), after.RepeatAfter)
+	assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 	require.Len(t, after.Assignees, 1)
 	assert.Equal(t, testuser15.ID, after.Assignees[0].ID)
 	assert.True(t, after.IsFavorite)
@@ -701,6 +704,10 @@ func TestPUTReplacesLabels(t *testing.T) {
 	labels := storedTask(t, "put-labels").Labels
 	require.Len(t, labels, 1)
 	assert.Equal(t, "tag3", labels[0].Title)
+
+	// Only an explicit empty CATEGORIES clears; an absent one keeps (TestPUTReplacesTheRepresentation).
+	require.Equal(t, http.StatusNoContent, caldavPUT(t, e, path, NewVTodo("put-labels", "Labels").ExtraProp("CATEGORIES:").Build()).Code)
+	assert.Empty(t, storedTask(t, "put-labels").Labels)
 }
 
 // A numeric title once turned the label lookup into an ID search.
@@ -998,7 +1005,7 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := setupTestEnv(t)
 			s := db.NewSession()
-			_, err := s.ID(int64(40)).Cols("repeat_after").Update(&models.Task{RepeatAfter: 86400})
+			_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
 			require.NoError(t, err)
 			require.NoError(t, s.Commit())
 			s.Close()
@@ -1010,8 +1017,16 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
 			after := storedTask(t, "uid-caldav-test")
 			assert.False(t, after.Done)
-			assert.Equal(t, int64(86400), after.RepeatAfter)
+			assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 			assert.True(t, after.DueDate.After(before), "due date %s, was %s", after.DueDate, before)
 		})
 	}
+}
+
+func labelTitlesOf(labels []*models.Label) []string {
+	titles := make([]string, 0, len(labels))
+	for _, label := range labels {
+		titles = append(titles, label.Title)
+	}
+	return titles
 }

@@ -1366,6 +1366,21 @@ export type MigrationTokenBody = {
     url: string;
 };
 
+export type OccurrenceAnswer = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    /**
+     * Due dates in ascending order, at most count.
+     */
+    occurrences: Array<string> | null;
+    /**
+     * Present only when fewer than count dates come back. One of count_exhausted, until_passed, no_rule, no_due_date, task_done, no_occurrence, invalid_rule, interval_beyond_horizon, anchor_beyond_horizon, outside_bounds, policy_rejected, rule_too_long, evaluation_failed, outside_storable_range, no_zone.
+     */
+    reason?: string;
+};
+
 export type OpenIdAuthInfo = {
     enabled?: boolean;
     providers?: Array<Provider> | null;
@@ -1729,6 +1744,80 @@ export type PasswordTokenRequest = {
      */
     readonly $schema?: string;
     email?: string;
+};
+
+export type PreviewAnswer = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    /**
+     * The anchor: the due_date sent (explicit) or the one initial_due_time selected (generated). Absent when there is none.
+     */
+    due_date?: string;
+    /**
+     * explicit when due_date was sent; generated when initial_due_time selected it. Absent without a due_date.
+     */
+    due_date_source?: 'explicit' | 'generated';
+    /**
+     * The request time the answer was computed at, to the second. For audit only.
+     */
+    evaluated_at: string;
+    /**
+     * Due dates in ascending order, strictly after due_date, at most count.
+     */
+    occurrences: Array<string> | null;
+    /**
+     * Present only when fewer than count dates come back: either no due date could be selected (due_date is then absent), or the list after due_date ended early (count_exhausted, for example, beside a valid due_date). One of count_exhausted, until_passed, no_rule, no_due_date, task_done, no_occurrence, invalid_rule, interval_beyond_horizon, anchor_beyond_horizon, outside_bounds, policy_rejected, rule_too_long, evaluation_failed, outside_storable_range, no_zone.
+     */
+    reason?: string;
+    /**
+     * The IANA name of the time zone the preview was evaluated in.
+     */
+    timezone: string;
+};
+
+export type PreviewInput = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    /**
+     * How many occurrences to return, 1 to 100. Defaults to 10.
+     */
+    count?: number;
+    /**
+     * The anchor: the due date the rule starts from. Send exactly one of due_date and initial_due_time.
+     */
+    due_date?: string;
+    /**
+     * HH:MM, 00:00 to 23:59: preview the due date creating the task with this initial_due_time would select, the first occurrence strictly after now from today at this time in the effective zone. Send exactly one of due_date and initial_due_time.
+     */
+    initial_due_time?: string;
+    /**
+     * Zone context only: evaluate in the zone of this project, as a task created in it would be. Needs read access to the project; a saved filter (negative id) is refused. Not with task_id.
+     */
+    project_id?: number;
+    /**
+     * Structured recurrence, as on a task. Send exactly one of repeat and repeats_rrule.
+     */
+    repeat?: TaskRepeat;
+    /**
+     * Same meaning as on a task: when true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    /**
+     * RFC 5545 rule text, as on a task (see the task's repeats_rrule). Send exactly one of repeat and repeats_rrule. An empty value is refused here (400, code 2002), unlike on a task write, where it clears the rule.
+     */
+    repeats_rrule?: string;
+    /**
+     * Zone context only: evaluate in the zone of this task's project. Needs read access to the task. Not with project_id.
+     */
+    task_id?: number;
+    /**
+     * IANA time zone name, such as Europe/Berlin. Without it, the caller's time zone is used, then the server's. An unknown name is refused with code 2003.
+     */
+    timezone?: string;
 };
 
 export type PreviewResult = {
@@ -2534,13 +2623,13 @@ export type Task = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
-    repeat_after?: number;
+    repeat?: TaskRepeat;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
-    repeat_mode?: number;
+    repeats_from_current_date?: boolean;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -2719,6 +2808,264 @@ export type TaskCommentReadBody = {
     readonly updated?: string;
 };
 
+export type TaskCompletionExpected = {
+    /**
+     * The complete HTML description, checklist included; empty string when none.
+     */
+    description: string;
+    /**
+     * Whether the task is done.
+     */
+    done: boolean;
+    /**
+     * The done timestamp; the zero timestamp when unset.
+     */
+    done_at: string;
+    /**
+     * The due date; the zero timestamp when unset.
+     */
+    due_date: string;
+    /**
+     * The end date; the zero timestamp when unset.
+     */
+    end_date: string;
+    /**
+     * The project the task was in. Guards the context; a restore never moves the task.
+     */
+    project_id: number;
+    /**
+     * All reminders; an empty array when none.
+     */
+    reminders: Array<TaskCompletionReminder>;
+    /**
+     * The stored from-current-date policy.
+     */
+    repeats_from_current_date: boolean;
+    /**
+     * The exact stored recurrence rule text, DTSTART and COUNT included; empty when the task no longer repeats.
+     */
+    repeats_rrule: string;
+    /**
+     * The start date; the zero timestamp when unset.
+     */
+    start_date: string;
+};
+
+export type TaskCompletionRecord = {
+    /**
+     * The persisted state the completion left; the restore is refused if the task differs now.
+     */
+    expected: TaskCompletionExpected;
+    /**
+     * The open occurrence the server completed, as found under the write lock before completion.
+     */
+    restore: TaskCompletionRestoreState;
+    /**
+     * The task the completion was recorded for; must equal the task in the URL.
+     */
+    task_id: number;
+};
+
+export type TaskCompletionReminder = {
+    /**
+     * Seconds relative to relative_to; negative is before.
+     */
+    relative_period: number;
+    /**
+     * The date the period is relative to (due_date, start_date, end_date), or empty for an absolute reminder.
+     */
+    relative_to: string;
+    /**
+     * When the reminder fires; the zero timestamp for a relative reminder that has no base date.
+     */
+    reminder: string;
+};
+
+export type TaskCompletionRestoreState = {
+    /**
+     * The complete HTML description, checklist included; empty string when none.
+     */
+    description: string;
+    /**
+     * Whether the task is done.
+     */
+    done: boolean;
+    /**
+     * The done timestamp; the zero timestamp when unset.
+     */
+    done_at: string;
+    /**
+     * The due date; the zero timestamp when unset.
+     */
+    due_date: string;
+    /**
+     * The end date; the zero timestamp when unset.
+     */
+    end_date: string;
+    /**
+     * All reminders; an empty array when none.
+     */
+    reminders: Array<TaskCompletionReminder>;
+    /**
+     * The stored from-current-date policy.
+     */
+    repeats_from_current_date: boolean;
+    /**
+     * The exact stored recurrence rule text, DTSTART and COUNT included; empty when the task no longer repeats.
+     */
+    repeats_rrule: string;
+    /**
+     * The start date; the zero timestamp when unset.
+     */
+    start_date: string;
+};
+
+export type TaskCreateBody = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    /**
+     * The users assigned to this task. On write, users are matched by id and replace the current assignees.
+     */
+    assignees?: Array<User> | null;
+    /**
+     * The task's attachments. Read-only here; use the attachment endpoints to add or remove them.
+     */
+    readonly attachments?: Array<TaskAttachment> | null;
+    /**
+     * The bucket the task is in, for the view with buckets it is read through. Task updates do not move the task: they return its current bucket in the sent bucket's view, or 0 if it has none there. Use task-bucket-update (PUT /projects/{project}/views/{view}/buckets/{bucket}/tasks) to move it.
+     */
+    bucket_id?: number;
+    /**
+     * The task's buckets across all views. Only present when requested via the buckets expand option.
+     */
+    readonly buckets?: Array<Bucket> | null;
+    /**
+     * The number of comments on this task. Only present when requested via the comment_count expand option.
+     */
+    readonly comment_count?: number;
+    /**
+     * The task's first 50 comments. Only present when requested via the comments expand option.
+     */
+    readonly comments?: Array<TaskComment> | null;
+    /**
+     * The id of the attachment used as this task's cover image, or 0 for none.
+     */
+    cover_image_attachment_id?: number;
+    /**
+     * When this task was created. Set by the server; ignored on write.
+     */
+    readonly created?: string;
+    /**
+     * The user who created this task. Set by the server.
+     */
+    readonly created_by?: User;
+    /**
+     * When this task was soft-deleted. Soft-deleted tasks are kept for 30 days before they are removed permanently.
+     */
+    readonly deleted_at?: string;
+    /**
+     * The user who moved this task to the trash. Only present on soft-deleted tasks, and absent there for tasks deleted before this was recorded.
+     */
+    readonly deleted_by?: User;
+    description?: string;
+    done?: boolean;
+    /**
+     * When the task was marked as done. Set by the server; ignored on write.
+     */
+    readonly done_at?: string;
+    due_date?: string;
+    end_date?: string;
+    /**
+     * The task color as a hex string without the leading '#'.
+     */
+    hex_color?: string;
+    /**
+     * The unique, numeric id of this task.
+     */
+    readonly id?: number;
+    /**
+     * The textual task identifier, derived from the project identifier and the task index (e.g. "PROJ-12").
+     */
+    readonly identifier?: string;
+    /**
+     * The per-project task index, assigned by the server.
+     */
+    readonly index?: number;
+    /**
+     * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
+     */
+    is_favorite?: boolean;
+    /**
+     * Whether the task is unread for the requesting user. Only present when requested via the is_unread expand option.
+     */
+    readonly is_unread?: boolean;
+    /**
+     * The labels on this task. Read-only here; use the label-task endpoints to add or remove labels.
+     */
+    readonly labels?: Array<Label> | null;
+    /**
+     * How far the task is from done, between 0 and 1.
+     */
+    percent_done?: number;
+    /**
+     * The task's position, saved per view. Only non-zero when the task is fetched through a view endpoint; use the task-position endpoint to change it.
+     */
+    readonly position?: number;
+    /**
+     * The task's stored position in each view of its project. Only present in create and duplicate responses.
+     */
+    readonly positions?: Array<TaskPosition> | null;
+    priority?: number;
+    /**
+     * The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project).
+     */
+    project_id?: number;
+    /**
+     * Reactions on this task. Only present when requested via the reactions expand option.
+     */
+    readonly reactions?: {
+        [key: string]: Array<User> | null;
+    };
+    /**
+     * Related tasks grouped by relation kind. Read-only here; use the task-relation endpoints to change relations.
+     */
+    readonly related_tasks?: {
+        [key: string]: Array<Task> | null;
+    };
+    reminders?: Array<TaskReminder> | null;
+    /**
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     */
+    repeat?: TaskRepeat;
+    /**
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    /**
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     */
+    repeats_rrule?: string | null;
+    start_date?: string;
+    /**
+     * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
+     */
+    readonly subscription?: Subscription;
+    /**
+     * The number of time entries on this task. Only present when requested via the time_entries_count expand option.
+     */
+    readonly time_entries_count?: number;
+    /**
+     * The task title. This is what you'll see in the project.
+     */
+    title?: string;
+    /**
+     * When this task was last updated. Set by the server; ignored on write.
+     */
+    readonly updated?: string;
+};
+
 export type TaskDuplicate = {
     /**
      * A URL to the JSON Schema for this object.
@@ -2880,13 +3227,17 @@ export type TaskReadOneBody = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
-    repeat_after?: number;
+    repeat?: TaskRepeat;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
-    repeat_mode?: number;
+    repeats_from_current_date?: boolean;
+    /**
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     */
+    repeats_rrule?: string | null;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -2937,6 +3288,227 @@ export type TaskReminder = {
     relative_period?: number;
     relative_to?: string;
     reminder?: string;
+};
+
+export type TaskRepeat = {
+    /**
+     * Weekdays as two-letter codes mo, tu, we, th, fr, sa, su. A signed position may prefix a code for monthly and yearly rules only: 2tu is the second Tuesday, -1fr the last Friday. Positions range from -5 to 5 within a month (monthly, or yearly with by_month) and from -53 to 53 within a year (yearly). Any case is accepted; responses are lowercase. No value may appear twice.
+     */
+    by_day?: Array<string> | null;
+    /**
+     * Hours of the day, 0 to 23. No value may appear twice. One period of freq (counted as 366 days for yearly, 31 for monthly, 7 for weekly and 1 otherwise) times the combinations of by_hour, by_minute and by_second may hold at most 10000 occurrences.
+     */
+    by_hour?: Array<number> | null;
+    /**
+     * Minutes of the hour, 0 to 59. No value may appear twice. One period of freq (counted as 366 days for yearly, 31 for monthly, 7 for weekly and 1 otherwise) times the combinations of by_hour, by_minute and by_second may hold at most 10000 occurrences.
+     */
+    by_minute?: Array<number> | null;
+    /**
+     * Months of the year, 1 (January) to 12. No value may appear twice.
+     */
+    by_month?: Array<number> | null;
+    /**
+     * Days of the month, 1 to 31, or -31 to -1 counting from the end (-1 is the last day). No value may appear twice.
+     */
+    by_month_day?: Array<number> | null;
+    /**
+     * Seconds of the minute, 0 to 59. No value may appear twice. One period of freq (counted as 366 days for yearly, 31 for monthly, 7 for weekly and 1 otherwise) times the combinations of by_hour, by_minute and by_second may hold at most 10000 occurrences.
+     */
+    by_second?: Array<number> | null;
+    /**
+     * Picks occurrences by their position within each period: 1 is the first, -1 the last, up to 366 or -366. Combine it with another by_* field, for example by_day mo,tu,we,th,fr with by_set_pos -1 for the last weekday of the month. At most 10 values, none twice, and none beyond the number of occurrences a period can hold.
+     */
+    by_set_pos?: Array<number> | null;
+    /**
+     * ISO week numbers, 1 to 53, or -53 to -1 counting from the end of the year. No value may appear twice.
+     */
+    by_week_no?: Array<number> | null;
+    /**
+     * Days of the year, 1 to 366, or -366 to -1 counting from the end. No value may appear twice.
+     */
+    by_year_day?: Array<number> | null;
+    /**
+     * How many occurrences remain, including the current one. 0 or omitted means unlimited; at most 10000; negative values are refused. Each completion lowers it by one; completing the task when it is 1 ends the recurrence: the repeat is removed and the task stays done.
+     */
+    count?: number;
+    /**
+     * How often the task repeats: yearly, monthly, weekly, daily, hourly, minutely or secondly. Any case is accepted; responses are lowercase. The sub-daily frequencies (hourly, minutely, secondly) cannot be combined with any by_* field.
+     */
+    freq?: string;
+    /**
+     * Repeat every this many periods of freq, for example 2 with weekly for every other week. 1 by default; 0 is read as 1 and responses return 1; negative values are refused. One step may span at most 100 years: at most 100 for yearly, 1200 monthly, 5218 weekly, 36525 daily, 876600 hourly, 52596000 minutely and 3155760000 secondly.
+     */
+    interval?: number;
+    /**
+     * Response only; ignored on write. True when the stored recurrence rule has parts this structured form cannot represent, such as BYEASTER or a DTSTART set by a CalDAV client. Such a rule cannot be edited through the structured form; it can be replaced or cleared through repeats_rrule on v2, or removed with repeat: null.
+     */
+    readonly read_only?: boolean;
+    /**
+     * The last moment an occurrence may fall on, as an RFC 3339 date-time (inclusive). Responses return it in UTC. Omit it for no end. Once it has passed, completing the task leaves it done and keeps the repeat.
+     */
+    until?: string;
+    /**
+     * The day a week starts on, which matters for weekly rules with an interval above 1 and by_day, and for by_week_no: mo (the default, omitted in responses), tu, we, th, fr, sa or su. Any case is accepted.
+     */
+    wkst?: string;
+};
+
+export type TaskWriteBody = {
+    /**
+     * A URL to the JSON Schema for this object.
+     */
+    readonly $schema?: string;
+    /**
+     * The users assigned to this task. On write, users are matched by id and replace the current assignees.
+     */
+    assignees?: Array<User> | null;
+    /**
+     * The task's attachments. Read-only here; use the attachment endpoints to add or remove them.
+     */
+    readonly attachments?: Array<TaskAttachment> | null;
+    /**
+     * The bucket the task is in, for the view with buckets it is read through. Task updates do not move the task: they return its current bucket in the sent bucket's view, or 0 if it has none there. Use task-bucket-update (PUT /projects/{project}/views/{view}/buckets/{bucket}/tasks) to move it.
+     */
+    bucket_id?: number;
+    /**
+     * The task's buckets across all views. Only present when requested via the buckets expand option.
+     */
+    readonly buckets?: Array<Bucket> | null;
+    /**
+     * The number of comments on this task. Only present when requested via the comment_count expand option.
+     */
+    readonly comment_count?: number;
+    /**
+     * The task's first 50 comments. Only present when requested via the comments expand option.
+     */
+    readonly comments?: Array<TaskComment> | null;
+    /**
+     * Present only when this write completed a recurring task. Send it back unchanged as completion_restore on PATCH to undo that one completion.
+     */
+    readonly completion_undo?: TaskCompletionRecord;
+    /**
+     * The id of the attachment used as this task's cover image, or 0 for none.
+     */
+    cover_image_attachment_id?: number;
+    /**
+     * When this task was created. Set by the server; ignored on write.
+     */
+    readonly created?: string;
+    /**
+     * The user who created this task. Set by the server.
+     */
+    readonly created_by?: User;
+    /**
+     * When this task was soft-deleted. Soft-deleted tasks are kept for 30 days before they are removed permanently.
+     */
+    readonly deleted_at?: string;
+    /**
+     * The user who moved this task to the trash. Only present on soft-deleted tasks, and absent there for tasks deleted before this was recorded.
+     */
+    readonly deleted_by?: User;
+    description?: string;
+    done?: boolean;
+    /**
+     * When the task was marked as done. Set by the server; ignored on write.
+     */
+    readonly done_at?: string;
+    due_date?: string;
+    /**
+     * Where the stored due_date came from: generated when this write chose it from initial_due_time, explicit for any other due date (sent by the client or already stored). Absent when the task has no due date.
+     */
+    readonly due_date_source?: 'explicit' | 'generated';
+    end_date?: string;
+    /**
+     * The task color as a hex string without the leading '#'.
+     */
+    hex_color?: string;
+    /**
+     * The unique, numeric id of this task.
+     */
+    readonly id?: number;
+    /**
+     * The textual task identifier, derived from the project identifier and the task index (e.g. "PROJ-12").
+     */
+    readonly identifier?: string;
+    /**
+     * The per-project task index, assigned by the server.
+     */
+    readonly index?: number;
+    /**
+     * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
+     */
+    is_favorite?: boolean;
+    /**
+     * Whether the task is unread for the requesting user. Only present when requested via the is_unread expand option.
+     */
+    readonly is_unread?: boolean;
+    /**
+     * The labels on this task. Read-only here; use the label-task endpoints to add or remove labels.
+     */
+    readonly labels?: Array<Label> | null;
+    /**
+     * How far the task is from done, between 0 and 1.
+     */
+    percent_done?: number;
+    /**
+     * The task's position, saved per view. Only non-zero when the task is fetched through a view endpoint; use the task-position endpoint to change it.
+     */
+    readonly position?: number;
+    /**
+     * The task's stored position in each view of its project. Only present in create and duplicate responses.
+     */
+    readonly positions?: Array<TaskPosition> | null;
+    priority?: number;
+    /**
+     * The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project).
+     */
+    project_id?: number;
+    /**
+     * Reactions on this task. Only present when requested via the reactions expand option.
+     */
+    readonly reactions?: {
+        [key: string]: Array<User> | null;
+    };
+    /**
+     * Why initial_due_time chose no due date, in the next-occurrence vocabulary, for example until_passed (the rule's UNTIL is before now) or no_occurrence (no instance between now and UNTIL or in the search window). Present only then; the task is saved without a due date.
+     */
+    readonly reason?: string;
+    /**
+     * Related tasks grouped by relation kind. Read-only here; use the task-relation endpoints to change relations.
+     */
+    readonly related_tasks?: {
+        [key: string]: Array<Task> | null;
+    };
+    reminders?: Array<TaskReminder> | null;
+    /**
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     */
+    repeat?: TaskRepeat;
+    /**
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    /**
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     */
+    repeats_rrule?: string | null;
+    start_date?: string;
+    /**
+     * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
+     */
+    readonly subscription?: Subscription;
+    /**
+     * The number of time entries on this task. Only present when requested via the time_entries_count expand option.
+     */
+    readonly time_entries_count?: number;
+    /**
+     * The task title. This is what you'll see in the project.
+     */
+    title?: string;
+    /**
+     * When this task was last updated. Set by the server; ignored on write.
+     */
+    readonly updated?: string;
 };
 
 export type Team = {
@@ -3608,13 +4180,13 @@ export type TrashedTask = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
-    repeat_after?: number;
+    repeat?: TaskRepeat;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
-    repeat_mode?: number;
+    repeats_from_current_date?: boolean;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -4804,6 +5376,17 @@ export type MigrationTokenBodyWritable = {
     url: string;
 };
 
+export type OccurrenceAnswerWritable = {
+    /**
+     * Due dates in ascending order, at most count.
+     */
+    occurrences: Array<string> | null;
+    /**
+     * Present only when fewer than count dates come back. One of count_exhausted, until_passed, no_rule, no_due_date, task_done, no_occurrence, invalid_rule, interval_beyond_horizon, anchor_beyond_horizon, outside_bounds, policy_rejected, rule_too_long, evaluation_failed, outside_storable_range, no_zone.
+     */
+    reason?: string;
+};
+
 export type OverviewWritable = {
     [key: string]: never;
 };
@@ -5023,6 +5606,72 @@ export type PasswordResetWritable = {
 
 export type PasswordTokenRequestWritable = {
     email?: string;
+};
+
+export type PreviewAnswerWritable = {
+    /**
+     * The anchor: the due_date sent (explicit) or the one initial_due_time selected (generated). Absent when there is none.
+     */
+    due_date?: string;
+    /**
+     * explicit when due_date was sent; generated when initial_due_time selected it. Absent without a due_date.
+     */
+    due_date_source?: 'explicit' | 'generated';
+    /**
+     * The request time the answer was computed at, to the second. For audit only.
+     */
+    evaluated_at: string;
+    /**
+     * Due dates in ascending order, strictly after due_date, at most count.
+     */
+    occurrences: Array<string> | null;
+    /**
+     * Present only when fewer than count dates come back: either no due date could be selected (due_date is then absent), or the list after due_date ended early (count_exhausted, for example, beside a valid due_date). One of count_exhausted, until_passed, no_rule, no_due_date, task_done, no_occurrence, invalid_rule, interval_beyond_horizon, anchor_beyond_horizon, outside_bounds, policy_rejected, rule_too_long, evaluation_failed, outside_storable_range, no_zone.
+     */
+    reason?: string;
+    /**
+     * The IANA name of the time zone the preview was evaluated in.
+     */
+    timezone: string;
+};
+
+export type PreviewInputWritable = {
+    /**
+     * How many occurrences to return, 1 to 100. Defaults to 10.
+     */
+    count?: number;
+    /**
+     * The anchor: the due date the rule starts from. Send exactly one of due_date and initial_due_time.
+     */
+    due_date?: string;
+    /**
+     * HH:MM, 00:00 to 23:59: preview the due date creating the task with this initial_due_time would select, the first occurrence strictly after now from today at this time in the effective zone. Send exactly one of due_date and initial_due_time.
+     */
+    initial_due_time?: string;
+    /**
+     * Zone context only: evaluate in the zone of this project, as a task created in it would be. Needs read access to the project; a saved filter (negative id) is refused. Not with task_id.
+     */
+    project_id?: number;
+    /**
+     * Structured recurrence, as on a task. Send exactly one of repeat and repeats_rrule.
+     */
+    repeat?: TaskRepeatWritable;
+    /**
+     * Same meaning as on a task: when true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    /**
+     * RFC 5545 rule text, as on a task (see the task's repeats_rrule). Send exactly one of repeat and repeats_rrule. An empty value is refused here (400, code 2002), unlike on a task write, where it clears the rule.
+     */
+    repeats_rrule?: string;
+    /**
+     * Zone context only: evaluate in the zone of this task's project. Needs read access to the task. Not with project_id.
+     */
+    task_id?: number;
+    /**
+     * IANA time zone name, such as Europe/Berlin. Without it, the caller's time zone is used, then the server's. An unknown name is refused with code 2003.
+     */
+    timezone?: string;
 };
 
 export type PreviewResultWritable = {
@@ -5327,13 +5976,13 @@ export type TaskWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
-    repeat_after?: number;
+    repeat?: TaskRepeatWritable;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
-    repeat_mode?: number;
+    repeats_from_current_date?: boolean;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
@@ -5381,6 +6030,64 @@ export type TaskCommentReadBodyWritable = {
     comment?: string;
 };
 
+export type TaskCreateBodyWritable = {
+    /**
+     * The users assigned to this task. On write, users are matched by id and replace the current assignees.
+     */
+    assignees?: Array<UserWritable> | null;
+    /**
+     * The bucket the task is in, for the view with buckets it is read through. Task updates do not move the task: they return its current bucket in the sent bucket's view, or 0 if it has none there. Use task-bucket-update (PUT /projects/{project}/views/{view}/buckets/{bucket}/tasks) to move it.
+     */
+    bucket_id?: number;
+    /**
+     * The id of the attachment used as this task's cover image, or 0 for none.
+     */
+    cover_image_attachment_id?: number;
+    description?: string;
+    done?: boolean;
+    due_date?: string;
+    end_date?: string;
+    /**
+     * The task color as a hex string without the leading '#'.
+     */
+    hex_color?: string;
+    /**
+     * Time of day, HH:MM in the task's effective zone, to seed the first occurrence of the task's rule when the task has no due date. The server picks the first instance strictly after now and it is stored as due_date. Never stored or returned. Needs a repeat rule after the write (repeat or repeats_rrule, on PATCH including the stored one); refused with 400 when the task has a due date (on PATCH send due_date null to replace one), has no rule, or is done. When no instance exists the task is saved without a due date and the response says why in reason.
+     */
+    initial_due_time?: string;
+    /**
+     * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
+     */
+    is_favorite?: boolean;
+    /**
+     * How far the task is from done, between 0 and 1.
+     */
+    percent_done?: number;
+    priority?: number;
+    /**
+     * The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project).
+     */
+    project_id?: number;
+    reminders?: Array<TaskReminder> | null;
+    /**
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     */
+    repeat?: TaskRepeatWritable;
+    /**
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    /**
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     */
+    repeats_rrule?: string | null;
+    start_date?: string;
+    /**
+     * The task title. This is what you'll see in the project.
+     */
+    title?: string;
+};
+
 export type TaskDuplicateWritable = {
     [key: string]: never;
 };
@@ -5397,6 +6104,138 @@ export type TaskPositionWritable = {
 };
 
 export type TaskReadOneBodyWritable = {
+    /**
+     * The users assigned to this task. On write, users are matched by id and replace the current assignees.
+     */
+    assignees?: Array<UserWritable> | null;
+    /**
+     * The bucket the task is in, for the view with buckets it is read through. Task updates do not move the task: they return its current bucket in the sent bucket's view, or 0 if it has none there. Use task-bucket-update (PUT /projects/{project}/views/{view}/buckets/{bucket}/tasks) to move it.
+     */
+    bucket_id?: number;
+    /**
+     * The completion_undo record of the completion to undo, unchanged. Restores that occurrence (dates, reminders, checklist, exact recurrence rule, done timestamp) only while the task is still as the completion left it; otherwise 409 with code 4043 and nothing changes. Needs write access.
+     */
+    completion_restore?: TaskCompletionRecord;
+    /**
+     * The id of the attachment used as this task's cover image, or 0 for none.
+     */
+    cover_image_attachment_id?: number;
+    description?: string;
+    done?: boolean;
+    due_date?: string;
+    end_date?: string;
+    /**
+     * The task color as a hex string without the leading '#'.
+     */
+    hex_color?: string;
+    /**
+     * Time of day, HH:MM in the task's effective zone, to seed the first occurrence of the task's rule when the task has no due date. The server picks the first instance strictly after now and it is stored as due_date. Never stored or returned. Needs a repeat rule after the write (repeat or repeats_rrule, on PATCH including the stored one); refused with 400 when the task has a due date (on PATCH send due_date null to replace one), has no rule, or is done. When no instance exists the task is saved without a due date and the response says why in reason.
+     */
+    initial_due_time?: string;
+    /**
+     * Whether the requesting user has favorited this task. Per-user, so it differs between callers.
+     */
+    is_favorite?: boolean;
+    /**
+     * How far the task is from done, between 0 and 1.
+     */
+    percent_done?: number;
+    priority?: number;
+    /**
+     * The id of the project this task belongs to. On create it is taken from the URL; on update, setting it to a different project moves the task (requires write access to the target project).
+     */
+    project_id?: number;
+    reminders?: Array<TaskReminder> | null;
+    /**
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     */
+    repeat?: TaskRepeatWritable;
+    /**
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
+     */
+    repeats_from_current_date?: boolean;
+    /**
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     */
+    repeats_rrule?: string | null;
+    start_date?: string;
+    /**
+     * The task title. This is what you'll see in the project.
+     */
+    title?: string;
+};
+
+export type TaskRelationWritable = {
+    /**
+     * The id of the other task this relation points to.
+     */
+    other_task_id?: number;
+    /**
+     * The kind of relation, describing the direction from the base task to the other task (e.g. subtask, blocking, related). The inverse relation is created automatically.
+     */
+    relation_kind?: 'subtask' | 'parenttask' | 'related' | 'duplicateof' | 'duplicates' | 'blocking' | 'blocked' | 'precedes' | 'follows' | 'copiedfrom' | 'copiedto';
+};
+
+export type TaskRepeatWritable = {
+    /**
+     * Weekdays as two-letter codes mo, tu, we, th, fr, sa, su. A signed position may prefix a code for monthly and yearly rules only: 2tu is the second Tuesday, -1fr the last Friday. Positions range from -5 to 5 within a month (monthly, or yearly with by_month) and from -53 to 53 within a year (yearly). Any case is accepted; responses are lowercase. No value may appear twice.
+     */
+    by_day?: Array<string> | null;
+    /**
+     * Hours of the day, 0 to 23. No value may appear twice. One period of freq (counted as 366 days for yearly, 31 for monthly, 7 for weekly and 1 otherwise) times the combinations of by_hour, by_minute and by_second may hold at most 10000 occurrences.
+     */
+    by_hour?: Array<number> | null;
+    /**
+     * Minutes of the hour, 0 to 59. No value may appear twice. One period of freq (counted as 366 days for yearly, 31 for monthly, 7 for weekly and 1 otherwise) times the combinations of by_hour, by_minute and by_second may hold at most 10000 occurrences.
+     */
+    by_minute?: Array<number> | null;
+    /**
+     * Months of the year, 1 (January) to 12. No value may appear twice.
+     */
+    by_month?: Array<number> | null;
+    /**
+     * Days of the month, 1 to 31, or -31 to -1 counting from the end (-1 is the last day). No value may appear twice.
+     */
+    by_month_day?: Array<number> | null;
+    /**
+     * Seconds of the minute, 0 to 59. No value may appear twice. One period of freq (counted as 366 days for yearly, 31 for monthly, 7 for weekly and 1 otherwise) times the combinations of by_hour, by_minute and by_second may hold at most 10000 occurrences.
+     */
+    by_second?: Array<number> | null;
+    /**
+     * Picks occurrences by their position within each period: 1 is the first, -1 the last, up to 366 or -366. Combine it with another by_* field, for example by_day mo,tu,we,th,fr with by_set_pos -1 for the last weekday of the month. At most 10 values, none twice, and none beyond the number of occurrences a period can hold.
+     */
+    by_set_pos?: Array<number> | null;
+    /**
+     * ISO week numbers, 1 to 53, or -53 to -1 counting from the end of the year. No value may appear twice.
+     */
+    by_week_no?: Array<number> | null;
+    /**
+     * Days of the year, 1 to 366, or -366 to -1 counting from the end. No value may appear twice.
+     */
+    by_year_day?: Array<number> | null;
+    /**
+     * How many occurrences remain, including the current one. 0 or omitted means unlimited; at most 10000; negative values are refused. Each completion lowers it by one; completing the task when it is 1 ends the recurrence: the repeat is removed and the task stays done.
+     */
+    count?: number;
+    /**
+     * How often the task repeats: yearly, monthly, weekly, daily, hourly, minutely or secondly. Any case is accepted; responses are lowercase. The sub-daily frequencies (hourly, minutely, secondly) cannot be combined with any by_* field.
+     */
+    freq?: string;
+    /**
+     * Repeat every this many periods of freq, for example 2 with weekly for every other week. 1 by default; 0 is read as 1 and responses return 1; negative values are refused. One step may span at most 100 years: at most 100 for yearly, 1200 monthly, 5218 weekly, 36525 daily, 876600 hourly, 52596000 minutely and 3155760000 secondly.
+     */
+    interval?: number;
+    /**
+     * The last moment an occurrence may fall on, as an RFC 3339 date-time (inclusive). Responses return it in UTC. Omit it for no end. Once it has passed, completing the task leaves it done and keeps the repeat.
+     */
+    until?: string;
+    /**
+     * The day a week starts on, which matters for weekly rules with an interval above 1 and by_day, and for by_week_no: mo (the default, omitted in responses), tu, we, th, fr, sa or su. Any case is accepted.
+     */
+    wkst?: string;
+};
+
+export type TaskWriteBodyWritable = {
     /**
      * The users assigned to this task. On write, users are matched by id and replace the current assignees.
      */
@@ -5432,29 +6271,22 @@ export type TaskReadOneBodyWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
-    repeat_after?: number;
+    repeat?: TaskRepeatWritable;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
-    repeat_mode?: number;
+    repeats_from_current_date?: boolean;
+    /**
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     */
+    repeats_rrule?: string | null;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
      */
     title?: string;
-};
-
-export type TaskRelationWritable = {
-    /**
-     * The id of the other task this relation points to.
-     */
-    other_task_id?: number;
-    /**
-     * The kind of relation, describing the direction from the base task to the other task (e.g. subtask, blocking, related). The inverse relation is created automatically.
-     */
-    relation_kind?: 'subtask' | 'parenttask' | 'related' | 'duplicateof' | 'duplicates' | 'blocking' | 'blocked' | 'precedes' | 'follows' | 'copiedfrom' | 'copiedto';
 };
 
 export type TeamWritable = {
@@ -5693,13 +6525,13 @@ export type TrashedTaskWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
-    repeat_after?: number;
+    repeat?: TaskRepeatWritable;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
-    repeat_mode?: number;
+    repeats_from_current_date?: boolean;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
@@ -8903,7 +9735,7 @@ export type ProjectTasksListResponses = {
 export type ProjectTasksListResponse = ProjectTasksListResponses[keyof ProjectTasksListResponses];
 
 export type TasksCreateData = {
-    body: TaskWritable;
+    body: TaskCreateBodyWritable;
     path: {
         /**
          * The numeric id of the project to create the task in.
@@ -8932,7 +9764,7 @@ export type TasksCreateResponses = {
     /**
      * Created
      */
-    201: Task;
+    201: TaskWriteBody;
 };
 
 export type TasksCreateResponse = TasksCreateResponses[keyof TasksCreateResponses];
@@ -10294,6 +11126,31 @@ export type TasksTrashCountResponses = {
 
 export type TasksTrashCountResponse = TasksTrashCountResponses[keyof TasksTrashCountResponses];
 
+export type TasksOccurrencesPreviewData = {
+    body: PreviewInputWritable;
+    path?: never;
+    query?: never;
+    url: '/tasks/occurrences/preview';
+};
+
+export type TasksOccurrencesPreviewErrors = {
+    /**
+     * Error
+     */
+    default: VikunjaErrorModel;
+};
+
+export type TasksOccurrencesPreviewError = TasksOccurrencesPreviewErrors[keyof TasksOccurrencesPreviewErrors];
+
+export type TasksOccurrencesPreviewResponses = {
+    /**
+     * OK
+     */
+    200: PreviewAnswer;
+};
+
+export type TasksOccurrencesPreviewResponse = TasksOccurrencesPreviewResponses[keyof TasksOccurrencesPreviewResponses];
+
 export type TaskTimeEntriesListData = {
     body?: never;
     path: {
@@ -10434,9 +11291,17 @@ export type PatchTasksReadData = {
 
 export type PatchTasksReadErrors = {
     /**
-     * Error
+     * Conflict
      */
-    default: VikunjaErrorModel;
+    409: VikunjaErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: VikunjaErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: VikunjaErrorModel;
 };
 
 export type PatchTasksReadError = PatchTasksReadErrors[keyof PatchTasksReadErrors];
@@ -10445,7 +11310,7 @@ export type PatchTasksReadResponses = {
     /**
      * OK
      */
-    200: Task;
+    200: TaskWriteBody;
 };
 
 export type PatchTasksReadResponse = PatchTasksReadResponses[keyof PatchTasksReadResponses];
@@ -10466,9 +11331,17 @@ export type TasksUpdateData = {
 
 export type TasksUpdateErrors = {
     /**
-     * Error
+     * Conflict
      */
-    default: VikunjaErrorModel;
+    409: VikunjaErrorModel;
+    /**
+     * Unprocessable Entity
+     */
+    422: VikunjaErrorModel;
+    /**
+     * Internal Server Error
+     */
+    500: VikunjaErrorModel;
 };
 
 export type TasksUpdateError = TasksUpdateErrors[keyof TasksUpdateErrors];
@@ -10477,7 +11350,7 @@ export type TasksUpdateResponses = {
     /**
      * OK
      */
-    200: Task;
+    200: TaskWriteBody;
 };
 
 export type TasksUpdateResponse = TasksUpdateResponses[keyof TasksUpdateResponses];
@@ -11169,6 +12042,41 @@ export type TaskLabelsDeleteResponses = {
 };
 
 export type TaskLabelsDeleteResponse = TaskLabelsDeleteResponses[keyof TaskLabelsDeleteResponses];
+
+export type TasksOccurrencesData = {
+    body?: never;
+    path: {
+        /**
+         * The numeric id of the task.
+         */
+        task: number;
+    };
+    query?: {
+        /**
+         * How many occurrences to return, 1 to 100. Defaults to 10.
+         */
+        count?: number;
+    };
+    url: '/tasks/{task}/occurrences';
+};
+
+export type TasksOccurrencesErrors = {
+    /**
+     * Error
+     */
+    default: VikunjaErrorModel;
+};
+
+export type TasksOccurrencesError = TasksOccurrencesErrors[keyof TasksOccurrencesErrors];
+
+export type TasksOccurrencesResponses = {
+    /**
+     * OK
+     */
+    200: OccurrenceAnswer;
+};
+
+export type TasksOccurrencesResponse = TasksOccurrencesResponses[keyof TasksOccurrencesResponses];
 
 export type TasksDeletePermanentlyData = {
     body?: never;

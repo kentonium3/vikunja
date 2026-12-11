@@ -49,6 +49,16 @@
       "count": 5
     }
   },
+  "src/helpers/rrule.ts": {
+    "complexity": {
+      "count": 2
+    }
+  },
+  "src/helpers/rruleDescribe.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
   "src/helpers/shortcut.ts": {
     "max-depth": {
       "count": 1

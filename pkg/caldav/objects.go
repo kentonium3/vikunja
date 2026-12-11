@@ -183,7 +183,7 @@ func ListObjects(cal Calendar, a web.Auth) ([]*models.Task, error) {
 
 type PutResult struct {
 	Created bool
-	// Empty when the PUT changed relations: their listeners move the ETag after the commit.
+	// Empty when the PUT changed relations: those writes touch a separately loaded task, so the one here is stale.
 	ETag string
 }
 
@@ -361,8 +361,12 @@ func (o *objectUpdate) Update(s *xorm.Session, a web.Auth) (err error) {
 	if err := o.Task.Update(s, a); err != nil {
 		return err
 	}
-	if err := o.SetLabelsByTitle(s, a, labelTitles(o.parsed.Labels)); err != nil {
-		return err
+	// nil = CATEGORIES absent: leave labels alone, since clients without a label view never send it;
+	// an empty, non-nil slice is an explicit clear.
+	if o.parsed.Labels != nil {
+		if err := o.SetLabelsByTitle(s, a, labelTitles(o.parsed.Labels)); err != nil {
+			return err
+		}
 	}
 	o.relationsChanged, err = o.SetRelatedTasksByUID(s, a, ownedRelations(o.parsed.Task))
 	return err
