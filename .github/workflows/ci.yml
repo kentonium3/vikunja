@@ -24,6 +24,11 @@ jobs:
   test:
     name: Test
     uses: ./.github/workflows/test.yml
+    # The fork's default token is read-only for contents and packages; the API-compat and lint
+    # ratchet jobs ask for pull-requests: read, which a called workflow cannot widen.
+    permissions:
+      contents: read
+      pull-requests: read
     secrets: inherit
 
   release:
