@@ -318,11 +318,13 @@ export function bulkUpdateTasksMutationOptions() {
 	return contextMutationOptions({
 		mutationFn: async ({taskIds, values, labelChanges}: BulkUpdateTasksInput): Promise<Task[]> => {
 			const {assignees} = values
+			// A bulk edit never clears a repeat rule; null is the single-task PATCH's clear.
+			const {repeat, ...written} = taskWriteBody(values)
 			const body = {
 				task_ids: taskIds,
 				fields: Object.keys(values),
 				label_changes: labelChanges,
-				values: {...taskWriteBody(values), ...(assignees && {assignees})},
+				values: {...written, ...(repeat && {repeat}), ...(assignees && {assignees})},
 			}
 			return (await tasksBulkUpdate({body})).data.tasks ?? []
 		},

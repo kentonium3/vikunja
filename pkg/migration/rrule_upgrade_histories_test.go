@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -698,6 +699,45 @@ func expectedBackups(ds *dataset) []string {
 	return out
 }
 
+// upstreamLaterMigrations are upstream migrations newer than both fixtures, with the tables they
+// change. An inbound that brings a new upstream migration fails here until it is checked against
+// the RRULE upgrade and listed.
+var upstreamLaterMigrations = []struct {
+	id     string
+	tables []string
+}{
+	{"20261211102651", []string{"teams"}}, // index teams.external_id
+}
+
+func upstreamAfterFixture(t *testing.T, _ preState) []string {
+	t.Helper()
+	ids := make([]string, 0, len(upstreamLaterMigrations))
+	for _, m := range upstreamLaterMigrations {
+		ids = append(ids, m.id)
+	}
+	return ids
+}
+
+func changedByLaterUpstream(table string) bool {
+	for _, m := range upstreamLaterMigrations {
+		if slices.Contains(m.tables, table) {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutLaterUpstream drops the tables later upstream migrations change.
+func withoutLaterUpstream(shapes map[string]tableShape) map[string]tableShape {
+	out := make(map[string]tableShape, len(shapes))
+	for name, shape := range shapes {
+		if !changedByLaterUpstream(name) {
+			out[name] = shape
+		}
+	}
+	return out
+}
+
 // assertConvertedU checks a populated-U database after its conversion: rules, flags, backups,
 // filters, schema, unrelated data.
 func assertConvertedU(t *testing.T, x *xorm.Engine, ds *dataset, pre preState) {
@@ -707,7 +747,8 @@ func assertConvertedU(t *testing.T, x *xorm.Engine, ds *dataset, pre preState) {
 	assert.Equal(t, 1, countOf(post.IDs, rruleIDFirst), rruleIDFirst)
 	assert.Equal(t, 1, countOf(post.IDs, rruleIDFilters), rruleIDFilters)
 	assert.Equal(t, 1, countOf(post.IDs, laterUpstreamID))
-	assert.ElementsMatch(t, append(append([]string(nil), pre.IDs...), rruleIDFirst, rruleIDFilters), post.IDs, "only the two RRULE IDs were added")
+	added := append([]string{rruleIDFirst, rruleIDFilters}, upstreamAfterFixture(t, pre)...)
+	assert.ElementsMatch(t, append(append([]string(nil), pre.IDs...), added...), post.IDs, "only the two RRULE IDs and newer upstream IDs were added")
 
 	var wantRules, wantFrom []string
 	for _, tk := range ds.tasks {
@@ -745,7 +786,7 @@ func assertConvertedU(t *testing.T, x *xorm.Engine, ds *dataset, pre preState) {
 	}
 	assert.ElementsMatch(t, wantIdx, taskShape.Indexes, "tasks indexes (legacy repeat index dropped, all others kept)")
 	for name, shape := range pre.Shapes {
-		if name == "tasks" || name == "migration" {
+		if name == "tasks" || name == "migration" || changedByLaterUpstream(name) {
 			continue
 		}
 		assert.Equal(t, shape, post.Shapes[name], "unrelated table %s changed shape", name)
@@ -862,7 +903,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 		assert.Equal(t, 0, countOf(pre.IDs, rruleIDFirst))
 		assert.Equal(t, 0, countOf(pre.IDs, rruleIDFilters))
 		assert.Equal(t, 1, countOf(pre.IDs, laterUpstreamID), "later IDs are recorded already")
-		assert.Equal(t, []string{rruleIDFirst, rruleIDFilters}, minus(registryIDs(), pre.IDs), "the only pending migrations are the two RRULE IDs")
+		assert.ElementsMatch(t, append([]string{rruleIDFirst, rruleIDFilters}, upstreamAfterFixture(t, pre)...), minus(registryIDs(), pre.IDs), "pending: the two RRULE IDs and upstream IDs newer than the fixture")
 		assert.True(t, hasColumn(pre.Shapes["tasks"], "repeat_after"), "authentic U schema has the legacy columns")
 		// The oracle branches on the pre-upgrade record: the filter ID is missing, so conversion,
 		// preservation, warnings, counts and readback are all expected below.
@@ -902,7 +943,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 		assert.False(t, hasColumn(pre.Shapes["tasks"], "repeat_mode"))
 		pending := minus(registryIDs(), pre.IDs)
 		evidence(t, "pending-migrations", map[string]any{"history": historyRRule7, "pending": pending})
-		assert.Empty(t, pending, "no migration is genuinely pending for a recorded rrule.7 history")
+		assert.ElementsMatch(t, upstreamAfterFixture(t, pre), pending, "only later upstream migrations are pending for a recorded rrule.7 history")
 
 		var afterFirst logicalState
 		t.Run("startup_1", func(t *testing.T) {
@@ -911,10 +952,10 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Empty(t, lg.lines("RRULE migration:"), "no conversion replay")
 			assert.Empty(t, lg.lines("Repeat filter migration:"), "no filter replay")
 			post := postState(t, x)
-			assert.Equal(t, pre.IDs, post.IDs, "both IDs once, nothing else changed")
+			assert.ElementsMatch(t, append(append([]string(nil), pre.IDs...), upstreamAfterFixture(t, pre)...), post.IDs, "both IDs once, only later upstream IDs added")
 			assert.Equal(t, 1, countOf(post.IDs, rruleIDFirst))
 			assert.Equal(t, 1, countOf(post.IDs, rruleIDFilters))
-			assert.Equal(t, pre.Shapes, post.Shapes, "schema")
+			assert.Equal(t, withoutLaterUpstream(pre.Shapes), withoutLaterUpstream(post.Shapes), "schema")
 			assert.Equal(t, pre.Core, post.Core)
 			assert.Equal(t, pre.Other, post.Other, "unrelated rows")
 			var wantRules, wantBackups []string
