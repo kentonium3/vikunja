@@ -40,7 +40,7 @@
 			>
 				<BaseButton
 					v-if="!isModal"
-					class="back-button"
+					class="back-button d-print-none"
 					@click="goBack()"
 				>
 					<Icon icon="arrow-left" />
@@ -112,7 +112,7 @@
 					<!-- Attachments -->
 					<div
 						v-show="activeSections.attachments || hasAttachments"
-						class="content attachments"
+						class="content attachments d-print-none"
 					>
 						<Attachments
 							:ref="e => { setFieldRef('attachments', e); attachmentsRef = e as any }"
@@ -474,7 +474,7 @@
 								:ref="e => setFieldRef('color', e)"
 								v-model="taskColor"
 								:resettable="false"
-								@update:modelValue="saveTask()"
+								@change="saveTask()"
 							/>
 							<ColorBubble
 								v-else
@@ -1077,7 +1077,9 @@ async function saveTask(
 
 	repeatOutcome.value = null
 	const savedId = currentTask.id
-	const saved = await updateTask.mutateAsync({...currentTask, id: currentTask.id!, initialDueTime})
+	// Heading and Description save these themselves; resending them would revert an in-flight edit.
+	const {title, description, ...body} = currentTask
+	const saved = await updateTask.mutateAsync({...body, id: currentTask.id!, initialDueTime})
 	// The person may have moved to another task while this save was in flight; only the cache follows it then.
 	if (savedId !== props.taskId || savedId !== task.value.id) {
 		return

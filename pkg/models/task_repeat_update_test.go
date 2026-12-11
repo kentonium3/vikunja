@@ -591,7 +591,7 @@ func TestTaskRepeatRuleTextWrites(t *testing.T) {
 		defer s.Close()
 		storeRepeats(t, s, easterReordered)
 
-		_, err := updateTasks(s, u, &Task{Title: "bulk renamed"}, []int64{repeatingFixtureTask}, []string{"title"})
+		_, err := updateTasks(s, u, &Task{Title: "bulk renamed"}, []int64{repeatingFixtureTask}, []string{"title"}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, easterReordered, storedRepeats(t, s, repeatingFixtureTask))
 	})

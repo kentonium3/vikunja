@@ -8,9 +8,15 @@
 			class="task loader-container single-task"
 			tabindex="-1"
 			:data-is-overdue="isOverdue || undefined"
+			:data-selected="isSelected ? 'true' : undefined"
+			v-bind="selectionListeners"
 			@click="openTaskDetail"
 			@keyup.enter="openTaskDetail"
 		>
+			<span
+				v-if="isSelected"
+				class="is-sr-only"
+			>{{ $t('task.bulkEdit.rowSelected') }}</span>
 			<span
 				v-tooltip="!canMarkAsDone ? $t('task.readOnlyCheckbox') : ''"
 				class="is-inline-flex is-align-items-center"
@@ -190,33 +196,21 @@
 			</BaseButton>
 			<slot />
 		</div>
-		<template v-if="expandsSubtasks && typeof task.related_tasks?.subtask !== 'undefined'">
-			<template v-for="subtask in task.related_tasks.subtask">
-				<template v-if="getTaskById(subtask.id)">
-					<single-task-in-project
-						:key="subtask.id"
-						:the-task="getTaskById(subtask.id)!"
-						:disabled="disabled"
-						:can-mark-as-done="canMarkAsDone"
-						:all-tasks="allTasks"
-						class="subtask-nested"
-					/>
-				</template>
-			</template>
-		</template>
+		<single-task-in-project
+			v-for="subtask in subtasks"
+			:key="subtask.task.id"
+			:the-task="subtask.task"
+			:subtasks="subtask.subtasks"
+			:disabled="disabled"
+			:can-mark-as-done="canMarkAsDone"
+			:selection="selection"
+			class="subtask-nested"
+		/>
 	</div>
 </template>
 
-<script lang="ts">
-import type {InjectionKey} from 'vue'
-
-// Subtasks form a DAG: without dedup, a task shared by several parents renders once per path.
-const MAX_SUBTASK_DEPTH = 5
-const subtaskTreeKey: InjectionKey<{expandedTaskIds: Set<number>, depth: number}> = Symbol('subtaskTree')
-</script>
-
 <script setup lang="ts">
-import {ref, watch, onMounted, onBeforeUnmount, computed, inject, provide} from 'vue'
+import {ref, watch, onMounted, computed} from 'vue'
 import {useI18n} from 'vue-i18n'
 
 import {getHexColor} from '@/helpers/task'
@@ -253,6 +247,8 @@ import {dueDateOf, isRepeating, recurrenceZone} from '@/helpers/rrule'
 import {describeRepeatRule} from '@/helpers/rruleDescribe'
 import {useAuthStore} from '@/stores/auth'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
+import type {ListViewTaskNode} from '@/helpers/listViewTaskTree'
+import type {TaskSelection} from '@/composables/useTaskSelection'
 
 const props = withDefaults(defineProps<{
 	theTask: ITask,
@@ -260,26 +256,20 @@ const props = withDefaults(defineProps<{
 	showProject?: boolean,
 	disabled?: boolean,
 	canMarkAsDone?: boolean,
-	allTasks?: ITask[],
+	subtasks?: ListViewTaskNode[],
+	selection?: Pick<TaskSelection, 'isSelected' | 'rowListeners'>,
 }>(), {
 	isArchived: false,
 	showProject: false,
 	disabled: false,
 	canMarkAsDone: true,
-	allTasks: () => [],
+	subtasks: () => [],
+	selection: undefined,
 })
 
 const emit = defineEmits<{
 	'taskUpdated': [task: ITask],
 }>()
-
-function getTaskById(taskId: number | undefined): ITask | undefined {
-	if (typeof props.allTasks === 'undefined' || props.allTasks.length === 0) {
-		return undefined
-	}
-
-	return props.allTasks.find(t => t.id === taskId)
-}
 
 const {t, locale} = useI18n({useScope: 'global'})
 const authStore = useAuthStore()
@@ -294,25 +284,6 @@ const repeatTooltip = computed(() => describeRepeatRule(task.value.repeat, {
 	zone: recurrenceZone(authStore.settings),
 	dueDate: dueDateOf(task.value),
 }))
-
-const parentTree = inject(subtaskTreeKey, null)
-const subtaskTree = {
-	expandedTaskIds: parentTree?.expandedTaskIds ?? new Set<number>(),
-	depth: parentTree ? parentTree.depth + 1 : 0,
-}
-provide(subtaskTreeKey, subtaskTree)
-
-// Claimed once at setup, which runs in depth-first render order, so re-renders keep the first occurrence expanded.
-function claimSubtaskExpansion(taskId: number | undefined): boolean {
-	if (taskId === undefined || subtaskTree.depth >= MAX_SUBTASK_DEPTH || subtaskTree.expandedTaskIds.has(taskId)) {
-		return false
-	}
-	subtaskTree.expandedTaskIds.add(taskId)
-	onBeforeUnmount(() => subtaskTree.expandedTaskIds.delete(taskId))
-	return true
-}
-// eslint-disable-next-line vue/no-setup-props-reactivity-loss -- claim is intentionally fixed per instance
-const expandsSubtasks = claimSubtaskExpansion(props.theTask.id)
 
 const projectList = useProjects()
 const updateTask = useUpdateTaskMutation(true)
@@ -418,6 +389,12 @@ function hasTextSelected() {
 	return !(typeof isTextSelected === 'undefined' || isTextSelected === '' || isTextSelected === '\n')
 }
 
+const isSelected = computed(() => task.value.id !== undefined && (props.selection?.isSelected(task.value.id) ?? false))
+
+const selectionListeners = computed(() => task.value.id !== undefined
+	? props.selection?.rowListeners(task.value.id)
+	: undefined)
+
 function openTaskDetail(event: MouseEvent | KeyboardEvent) {
 	if (event.target instanceof HTMLElement) {
 		const isInteractiveElement = event.target.closest('a, button, label, input[type="checkbox"], .favorite, [role="button"]')
@@ -448,6 +425,17 @@ defineExpose({
 
 	&:hover {
 		background-color: var(--grey-100);
+	}
+
+	// Square corners and an edge painted over the border box, so adjacent selected rows join up.
+	&[data-selected="true"] {
+		border-radius: 0;
+		background: linear-gradient(var(--primary), var(--primary)) no-repeat border-box left / 3px 100%,
+			hsla(var(--primary-hsl), .15);
+
+		[dir="rtl"] & {
+			background-position: right;
+		}
 	}
 
 	&:has(*:focus-visible), &:focus {

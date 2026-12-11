@@ -204,7 +204,6 @@ func GetCaldavTodosForTasks(project *models.ProjectWithTasksAndBuckets, projectT
 }
 
 func taskTodo(t *models.Task) *Todo {
-	duration := t.EndDate.Sub(t.StartDate)
 	var categories []string
 	for _, label := range t.Labels {
 		categories = append(categories, label.Title)
@@ -244,7 +243,6 @@ func taskTodo(t *models.Task) *Todo {
 		Created:     t.Created,
 		Updated:     t.Updated,
 		DueDate:     t.DueDate,
-		Duration:    duration,
 		Repeats:     t.Repeats,
 		Alarms:      alarms,
 		Relations:   relations,
@@ -321,7 +319,7 @@ func queryableUID(uid string) bool {
 
 // ParseTaskFromVTODO reads the first VTODO of a VCALENDAR.
 //
-//nolint:gocyclo
+//nolint:gocyclo // over the gocyclo threshold; not split yet
 func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 	if err = CheckVCalendarLimits(content); err != nil {
 		return nil, err

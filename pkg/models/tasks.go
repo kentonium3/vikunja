@@ -104,7 +104,7 @@ type Task struct {
 	// When this task ends.
 	EndDate time.Time `xorm:"DATETIME INDEX null 'end_date'" json:"end_date" query:"-"`
 	// An array of users who are assigned to this task
-	Assignees []*user.User `xorm:"-" json:"assignees" readOnly:"true" doc:"The users assigned to this task. Read-only here; use the task-assignee endpoints to change assignments."`
+	Assignees []*user.User `xorm:"-" json:"assignees" doc:"The users assigned to this task. On write, users are matched by id and replace the current assignees."`
 	// An array of labels which are associated with this task. This property is read-only, you must use the separate endpoint to add labels to a task.
 	Labels []*Label `xorm:"-" json:"labels" readOnly:"true" doc:"The labels on this task. Read-only here; use the label-task endpoints to add or remove labels."`
 	// The task color in hex
@@ -146,9 +146,9 @@ type Task struct {
 	// omitzero keeps the field out of the JSON of regular tasks — it only ever appears on soft-deleted ones (the later trash listing).
 	DeletedAt time.Time `xorm:"deleted datetime null INDEX 'deleted_at'" json:"deleted_at,omitzero" readOnly:"true" doc:"When this task was soft-deleted. Soft-deleted tasks are kept for 30 days before they are removed permanently."`
 
-	// The bucket id. Will only be populated when the task is accessed via a view with buckets.
-	// Can be used to move a task between buckets. In that case, the new bucket must be in the same view as the old one.
-	BucketID int64 `xorm:"-" json:"bucket_id" doc:"The bucket the task is in. Only populated when the task is accessed via a view with buckets. To move a task between buckets, the new bucket must be in the same view as the old one."`
+	// The bucket id. Populated for the view with buckets the task is read through.
+	// Task updates never move the task; use the task-bucket endpoint for that.
+	BucketID int64 `xorm:"-" json:"bucket_id" doc:"The bucket the task is in, for the view with buckets it is read through. Task updates do not move the task: they return its current bucket in the sent bucket's view, or 0 if it has none there. Use task-bucket-update (PUT /projects/{project}/views/{view}/buckets/{bucket}/tasks) to move it."`
 
 	// All buckets across all views this task is part of. Only present when fetching tasks with the `expand` parameter set to `buckets`.
 	Buckets []*Bucket `xorm:"-" json:"buckets,omitempty" readOnly:"true" doc:"The task's buckets across all views. Only present when requested via the buckets expand option."`
@@ -814,7 +814,7 @@ func addBucketsToTasks(s *xorm.Session, a web.Auth, taskIDs []int64, taskMap map
 // This function takes a map with pointers and returns a slice with pointers to tasks
 // It adds more stuff like assignees/labels/etc to a bunch of tasks
 //
-//nolint:gocyclo
+//nolint:gocyclo // over the gocyclo threshold; not split yet
 func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, view *ProjectView, expand []TaskCollectionExpandable) (err error) {
 
 	// No need to iterate over users and stuff if the project doesn't have tasks
@@ -975,6 +975,19 @@ func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, vi
 
 // checkBucketLimit counts pendingInBatch tasks whose task_buckets rows aren't inserted yet, and returns taskCount even on overflow so callers can tell which task overflows.
 func checkBucketLimit(s *xorm.Session, a web.Auth, t *Task, bucket *Bucket, view *ProjectView, pendingInBatch int64) (taskCount int64, err error) {
+	taskCount, err = countTasksInBucket(s, a, bucket, view)
+	if err != nil {
+		return 0, err
+	}
+
+	if bucket.Limit > 0 && taskCount+pendingInBatch >= bucket.Limit {
+		return taskCount, ErrBucketLimitExceeded{TaskID: t.ID, BucketID: bucket.ID, Limit: bucket.Limit}
+	}
+
+	return
+}
+
+func countTasksInBucket(s *xorm.Session, a web.Auth, bucket *Bucket, view *ProjectView) (taskCount int64, err error) {
 	if view.ProjectID < 0 || (view.Filter != nil && view.Filter.Filter != "") {
 		// For saved filters or views with a filter, the count must be scoped to
 		// this bucket *and* the filter: raw task_buckets rows can include tasks
@@ -999,10 +1012,6 @@ func checkBucketLimit(s *xorm.Session, a web.Auth, t *Task, bucket *Bucket, view
 		if err != nil {
 			return 0, err
 		}
-	}
-
-	if bucket.Limit > 0 && taskCount+pendingInBatch >= bucket.Limit {
-		return taskCount, ErrBucketLimitExceeded{TaskID: t.ID, BucketID: bucket.ID, Limit: bucket.Limit}
 	}
 
 	return
@@ -1082,7 +1091,17 @@ func (t *Task) Create(s *xorm.Session, a web.Auth) (err error) {
 	if err := validateTaskLimits(t, nil); err != nil {
 		return err
 	}
+	t.clearUnstoredRelations()
 	return createTask(s, t, a, true, true)
+}
+
+// Create never stores these; clear them so the response doesn't echo them.
+func (t *Task) clearUnstoredRelations() {
+	t.Labels = nil
+	t.RelatedTasks = nil
+	t.Attachments = nil
+	t.Comments = nil
+	t.Reactions = nil
 }
 
 func createTask(s *xorm.Session, t *Task, a web.Auth, updateAssignees bool, setBucket bool) (err error) {
@@ -1504,14 +1523,15 @@ func SelectInitialDue(s *xorm.Session, a web.Auth, task *Task, initialDueTime st
 }
 
 func (t *Task) updateSingleTask(s *xorm.Session, a web.Auth, fields []string) error {
-	tasks, views, err := lockViewsAndTasksForWrite(s, a, []int64{t.ID}, t.ProjectID)
+	tasks, err := updateTasks(s, a, t, []int64{t.ID}, fields, nil)
 	if err != nil {
 		return err
 	}
-	return t.updateSingleTaskInViews(s, a, fields, tasks[t.ID], views)
+	*t = *tasks[0]
+	return nil
 }
 
-//nolint:gocyclo
+//nolint:gocyclo // over the gocyclo threshold; not split yet
 func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []string, ot Task, lockedViews []*ProjectView) (err error) {
 
 	if t.ProjectID == 0 {
@@ -1993,7 +2013,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 
 // updateTasks updates multiple tasks with the same payload.
 // If fields is nil, it updates the default set of columns.
-func updateTasks(s *xorm.Session, a web.Auth, t *Task, ids []int64, fields []string) (tasks []*Task, err error) {
+func updateTasks(s *xorm.Session, a web.Auth, t *Task, ids []int64, fields []string, labelChanges *BulkTaskLabelChanges) (tasks []*Task, err error) {
 	seen := make(map[int64]struct{}, len(ids))
 	uniqueIDs := make([]int64, 0, len(ids))
 	for _, id := range ids {
@@ -2010,6 +2030,16 @@ func updateTasks(s *xorm.Session, a web.Auth, t *Task, ids []int64, fields []str
 		return nil, err
 	}
 
+	if labelChanges != nil {
+		changed, err := labelChanges.apply(s, a, ids)
+		if err != nil {
+			return nil, err
+		}
+		if len(fields) == 0 {
+			return finishBulkLabelUpdate(s, a, ids, existing, changed)
+		}
+	}
+
 	for _, id := range ids {
 		nt := clone.Clone(t)
 		nt.ID = id
@@ -2017,6 +2047,37 @@ func updateTasks(s *xorm.Session, a web.Auth, t *Task, ids []int64, fields []str
 			return []*Task{}, err
 		}
 		tasks = append(tasks, nt)
+	}
+
+	if labelChanges != nil {
+		taskMap := make(map[int64]*Task, len(tasks))
+		for _, task := range tasks {
+			task.Labels = []*Label{}
+			taskMap[task.ID] = task
+		}
+		if err := addLabelsToTasks(s, ids, taskMap); err != nil {
+			return nil, err
+		}
+	}
+
+	if t.BucketID == 0 {
+		return tasks, nil
+	}
+	// Updates don't move tasks; report the stored bucket in the sent bucket's view.
+	stored := []*TaskBucket{}
+	err = s.Where(builder.And(
+		builder.In("task_id", ids),
+		builder.In("project_view_id", builder.Select("project_view_id").From("buckets").Where(builder.Eq{"id": t.BucketID})),
+	)).Find(&stored)
+	if err != nil {
+		return nil, err
+	}
+	bucketByTask := make(map[int64]int64, len(stored))
+	for _, tb := range stored {
+		bucketByTask[tb.TaskID] = tb.BucketID
+	}
+	for _, task := range tasks {
+		task.BucketID = bucketByTask[task.ID]
 	}
 	return tasks, nil
 }
@@ -2773,6 +2834,16 @@ func (t *Task) updateReminders(s *xorm.Session, task *Task, zone *time.Location)
 func updateTaskLastUpdated(s *xorm.Session, task *Task) error {
 	_, err := s.ID(task.ID).Cols("updated").Update(task)
 	return err
+}
+
+// touchTaskAndProject bumps both so the CalDAV ctag advances on sub-entity changes.
+// It must run in the caller's transaction: an async write after commit makes the
+// next request's read-then-write fail with SQLITE_BUSY_SNAPSHOT on SQLite (#4512).
+func touchTaskAndProject(s *xorm.Session, task *Task) error {
+	if err := updateTaskLastUpdated(s, task); err != nil {
+		return err
+	}
+	return updateProjectLastUpdated(s, &Project{ID: task.ProjectID})
 }
 
 // Delete implements the delete method for a task

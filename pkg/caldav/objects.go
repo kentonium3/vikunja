@@ -183,7 +183,7 @@ func ListObjects(cal Calendar, a web.Auth) ([]*models.Task, error) {
 
 type PutResult struct {
 	Created bool
-	// Empty when the PUT changed relations: their listeners move the ETag after the commit.
+	// Empty when the PUT changed relations: those writes touch a separately loaded task, so the one here is stale.
 	ETag string
 }
 

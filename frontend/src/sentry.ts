@@ -1,6 +1,6 @@
 import type {App} from 'vue'
 import type {Router} from 'vue-router'
-import {isReportableResourceUrl, redactSensitiveParams, shouldDropEvent, stripNavigationFragment} from './helpers/sentryFilters'
+import {isReportableResourceUrl, redactSensitiveParams, shouldDropEvent, stripNavigationFragment, stripSpanNavigationFragment} from './helpers/sentryFilters'
 import {VERSION} from './version.json'
 
 export default async function setupSentry(app: App, router: Router) {
@@ -12,6 +12,14 @@ export default async function setupSentry(app: App, router: Router) {
 		release: `vikunja-frontend@${VERSION}`,
 		// Props of login and password forms hold plaintext credentials.
 		attachProps: false,
+		// v11 collects IPs and unscrubbed headers unless told otherwise.
+		dataCollection: {
+			userInfo: false,
+			httpHeaders: {
+				request: {deny: ['forwarded', '-ip', 'remote-', 'via', '-user']},
+				response: {deny: ['forwarded', '-ip', 'remote-', 'via', '-user']},
+			},
+		},
 
 		// cache offline errors
 		transport: Sentry.makeBrowserOfflineTransport(Sentry.makeFetchTransport),
@@ -59,7 +67,7 @@ export default async function setupSentry(app: App, router: Router) {
 		],
 
 
-		beforeSendSpan: span => redactSensitiveParams(stripNavigationFragment(span)),
+		beforeSendSpan: span => redactSensitiveParams(stripSpanNavigationFragment(span)),
 		beforeSend(event, hint) {
 			if (shouldDropEvent(hint.originalException, event)) {
 				return null

@@ -27,6 +27,7 @@ import {TaskLink, LINK_HTML_ATTRIBUTES} from './taskLink'
 import {createClipboardParser, fillRequiredContent, repairSliceContent} from './contentRepair'
 import {htmlHasFormatting} from './clipboardHtml'
 import {parseSpan, tableLimitedElementFromString} from './tableBudget'
+import {PreviewWebLinks} from './previewWebLinks'
 import {serializeClipboardText} from './clipboardText'
 import CodeBlockView from './CodeBlockView.vue'
 
@@ -41,6 +42,8 @@ import type {Task as ITask} from '@/client/generated'
 import type {TaskAttachment as IAttachment} from '@/client/generated'
 import {fetchAttachmentUrl, releaseAttachmentUrl} from '@/helpers/attachments'
 import {getApiRootUrl} from '@/helpers/apiUrl'
+
+const lowlight = createLowlight(common)
 
 type ImageNodeKey = `${ITask['id']}-${IAttachment['id']}`
 
@@ -331,7 +334,7 @@ export function createEditorExtensions(deps: EditorExtensionDeps): Extensions {
 		BlockquoteWithCommentId,
 
 		CodeBlockLowlight.configure({
-			lowlight: createLowlight(common),
+			lowlight,
 		}).extend({
 			addNodeView() {
 				return VueNodeViewRenderer(CodeBlockView)
@@ -366,6 +369,7 @@ export function createEditorExtensions(deps: EditorExtensionDeps): Extensions {
 		Underline,
 		NonInclusiveLink.configure({
 			openOnClick: false,
+			markdownLinks: true,
 			validate: (href) => (new RegExp(
 				`^(https?|${additionalLinkProtocols.join('|')}):\\/\\/`,
 				'i',
@@ -374,6 +378,7 @@ export function createEditorExtensions(deps: EditorExtensionDeps): Extensions {
 			HTMLAttributes: LINK_HTML_ATTRIBUTES,
 		}),
 		TaskLink,
+		PreviewWebLinks,
 		Table.configure({
 			resizable: true,
 		}),

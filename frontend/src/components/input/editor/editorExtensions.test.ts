@@ -17,6 +17,9 @@ window.API_URL = API_URL
 
 const ATTACHMENT_URL = `${API_URL}/api/v2/tasks/5/attachments/9`
 
+// Undestroyed views flush their DOM observer on a timer after the environment is gone.
+const editors: Editor[] = []
+
 function createEditor(content: string) {
 	const holder = document.createElement('div')
 	document.body.appendChild(holder)
@@ -39,6 +42,7 @@ function createEditor(content: string) {
 		extensions: createEditorExtensions(deps),
 		content,
 	})
+	editors.push(editor)
 
 	return {editor, holder}
 }
@@ -58,6 +62,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+	editors.splice(0).forEach(editor => editor.destroy())
 	document.body.innerHTML = ''
 })
 
@@ -239,5 +244,66 @@ describe('table cell spans', () => {
 
 		expect(firstColspanPerTable(editor)).toEqual([])
 		expect(editor.getText()).toContain('x')
+	})
+})
+
+describe('markdown link input rule', () => {
+	function type(editor: Editor, text: string) {
+		for (const char of text) {
+			const {from, to} = editor.state.selection
+			const handled = editor.view.someProp('handleTextInput', f => f(editor.view, from, to, char, () => editor.state.tr.insertText(char, from, to)))
+			if (!handled) {
+				editor.view.dispatch(editor.state.tr.insertText(char, from, to))
+			}
+		}
+	}
+
+	it('turns typed [text](url) into a link', () => {
+		const {editor} = createEditor('')
+		editor.commands.focus()
+		type(editor, 'see [example link](https://example.org)')
+
+		expect(editor.getHTML()).toContain('<a')
+		expect(editor.getHTML()).toContain('href="https://example.org"')
+		expect(editor.getText()).toBe('see example link')
+	})
+
+	it('leaves a disallowed protocol as text', () => {
+		const {editor} = createEditor('')
+		editor.commands.focus()
+		type(editor, '[x](javascript:alert(1))')
+
+		expect(editor.getHTML()).not.toContain('<a')
+	})
+})
+
+describe('bare web links in preview', () => {
+	it('displays links without adding them to the editor document', () => {
+		const source = [
+			'<p>Read https://example.org/docs and https://example.org/a_(b)?x=1&amp;y=2.</p>',
+			'<p>[Literal](https://example.org/literal)</p>',
+			'<p><a href="https://example.org/named">Named</a> <code>https://example.org/inline-code</code></p>',
+			'<pre><code>https://example.org/code-block</code></pre>',
+			'<p>ftp://example.org/file www.example.org user@example.org</p>',
+		].join('')
+		const {editor, holder} = createEditor('')
+		editor.chain().setMeta('preventAutolink', true).setContent(parseEditorHTML(editor, source)).run()
+		const stored = editor.getHTML()
+		const hrefs = () => [...holder.querySelectorAll('a')].map(link => link.getAttribute('href'))
+
+		editor.setEditable(false, false)
+		expect(hrefs()).toEqual(['https://example.org/docs', 'https://example.org/a_(b)?x=1&y=2', 'https://example.org/named'])
+		expect(holder.querySelector('p')?.innerHTML).toContain('</a>.')
+		expect(editor.getHTML()).toBe(stored)
+		expect(stored).toContain('<p>Read https://example.org/docs and https://example.org/a_(b)?x=1&amp;y=2.</p>')
+
+		editor.setEditable(true, false)
+		expect(hrefs()).toEqual(['https://example.org/named'])
+		expect(editor.getHTML()).toBe(stored)
+
+		editor.chain().setMeta('preventAutolink', true).setContent(parseEditorHTML(editor, stored)).run()
+		editor.setEditable(false, false)
+		expect(hrefs()).toEqual(['https://example.org/docs', 'https://example.org/a_(b)?x=1&y=2', 'https://example.org/named'])
+		expect(editor.getHTML()).toBe(stored)
 	})
 })

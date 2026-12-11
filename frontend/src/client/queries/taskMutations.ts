@@ -4,6 +4,7 @@ import {
 	patchTasksRead,
 	tasksDelete,
 	tasksBulkCreate,
+	tasksBulkUpdate,
 	tasksDuplicate,
 	tasksMarkRead,
 	taskAssigneesCreate,
@@ -19,6 +20,8 @@ import {
 	type TaskCreateBodyWritable,
 	type TaskReadOneBodyWritable,
 	type TaskWriteBody,
+	type TaskWritable,
+	type BulkTaskLabelChanges,
 	type User,
 	type Label,
 	type TaskRelationWritable,
@@ -41,10 +44,12 @@ import {
 	taskQueryKeys,
 } from './taskCache'
 import {getCachedProject, projectKeys} from './projects'
+import {labelKeys} from './labels'
 import {invalidateAfterTrashChange} from './trash'
 import {colorFromHex} from '@/helpers/color/colorFromHex'
 import {getDefaultBucketId, moveTaskToBucket} from '@/helpers/task'
 import {translatedError} from '@/message'
+import {i18n} from '@/i18n'
 
 const API_ZERO_DATE = '0001-01-01T00:00:00Z'
 
@@ -303,6 +308,42 @@ export function bulkCreateTasksMutationOptions() {
 	})
 }
 
+export type BulkUpdateTasksInput = {
+	taskIds: number[]
+	values: TaskWritable & {assignees?: User[]}
+	labelChanges?: BulkTaskLabelChanges
+}
+
+export function bulkUpdateTasksMutationOptions() {
+	return contextMutationOptions({
+		mutationFn: async ({taskIds, values, labelChanges}: BulkUpdateTasksInput): Promise<Task[]> => {
+			const {assignees} = values
+			const body = {
+				task_ids: taskIds,
+				fields: Object.keys(values),
+				label_changes: labelChanges,
+				values: {...taskWriteBody(values), ...(assignees && {assignees})},
+			}
+			return (await tasksBulkUpdate({body})).data.tasks ?? []
+		},
+		onSuccess: (tasks, _input, client) => tasks.forEach(task => {
+			replaceTaskEverywhere(client, task)
+			reconcileDoneBuckets(client, normalizeTask(task))
+		}),
+		onSettled: async ({taskIds, values, labelChanges}, client) => {
+			await invalidateTaskMembership(client, undefined, 'active')
+			await Promise.all(taskIds.map(id => client.invalidateQueries({queryKey: [...taskKeys.details, id]})))
+			if (labelChanges?.remove?.length) await client.invalidateQueries({queryKey: labelKeys.all})
+			if ('is_favorite' in values) await client.invalidateQueries({queryKey: projectKeys.list()})
+		},
+		successMessage: (_tasks, {taskIds}) => i18n.global.t(
+			'task.bulkEdit.success',
+			{count: taskIds.length},
+			taskIds.length,
+		),
+	})
+}
+
 export function duplicateTaskMutationOptions() {
 	return contextMutationOptions({
 		mutationFn: async (id: number) => withoutWriteOutcome((await tasksDuplicate({path: {task: id}})).data.duplicated_task!),
@@ -522,6 +563,10 @@ export function useDeleteTaskMutation() {
 
 export function useBulkCreateTasksMutation() {
 	return useMutation(bulkCreateTasksMutationOptions())
+}
+
+export function useBulkUpdateTasksMutation() {
+	return useMutation(bulkUpdateTasksMutationOptions())
 }
 
 export function useDuplicateTaskMutation() {
