@@ -51,6 +51,33 @@ func replaceOwnedFields(stored *models.Task, parsed *ParsedTodo) {
 	parsed.rrule.apply(stored)
 }
 
+// clientSnapshot is what the client sent, taken before the update or create mutates the parsed task.
+// Labels and RelatedTasks are only ever reassigned, so a shallow copy keeps them; reminders are copied.
+func (p *ParsedTodo) clientSnapshot() *models.Task {
+	view := *p.Task
+	view.Reminders = make([]*models.TaskReminder, 0, len(p.Reminders))
+	for _, r := range p.Reminders {
+		copied := *r
+		view.Reminders = append(view.Reminders, &copied)
+	}
+	return &view
+}
+
+// clientView fills a snapshot with what the client does not control: every value taskTodo and its
+// source read from the stored task rather than from the body. The description is the stored HTML,
+// already converted from the body. A field missing here only makes the renders differ, which drops
+// the ETag; it can never send one for a stored state the client did not send.
+func clientView(snapshot, stored *models.Task) *models.Task {
+	snapshot.ID = stored.ID
+	snapshot.UID = stored.UID
+	snapshot.ProjectID = stored.ProjectID
+	snapshot.Created = stored.Created
+	snapshot.Updated = stored.Updated
+	snapshot.DoneAt = stored.DoneAt
+	snapshot.Description = stored.Description
+	return snapshot
+}
+
 // CHILD lines only mirror the children's PARENT lines, which clients often send alone, so subtasks are replaced only when named.
 func ownedRelations(parsed *models.Task) map[models.RelationKind][]string {
 	owned := map[models.RelationKind][]string{

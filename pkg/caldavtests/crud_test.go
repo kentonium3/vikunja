@@ -430,7 +430,8 @@ func TestPUTOnCollection(t *testing.T) {
 		rec := caldavPUT(t, e, "/dav/projects/36", NewVTodo("uid-caldav-test", "Overwritten via collection").Build())
 
 		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
-		assertETagHeader(t, rec, true)
+		// The body has no CATEGORIES, so fixture task 40 keeps its label: the stored task differs from it.
+		assertETagHeader(t, rec, false)
 		assertSummary(t, e, taskHref, "Overwritten via collection")
 	})
 
@@ -1029,4 +1030,79 @@ func labelTitlesOf(labels []*models.Label) []string {
 		titles = append(titles, label.Title)
 	}
 	return titles
+}
+
+// RFC 4791 §5.3.4: a PUT whose stored task differs from what the server read from the body answers
+// without an ETag, so the client fetches what was stored instead of trusting its own copy.
+func TestPUTETagReflectsStoredState(t *testing.T) {
+	// Risk: Fantastical drops RRULE to "remove" a repeat, the server keeps the rule, and the client
+	// keeps believing its rule-less copy is current (harness#168).
+	t.Run("kept RRULE omits the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		const rule = "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR"
+		uid := createWeeklySeries(t, e, rule)
+		path := "/dav/projects/36/" + uid + ".ics"
+
+		rec := caldavPUT(t, e, path, rawCalendar(rawTodo(uid)))
+
+		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, false)
+		assert.Equal(t, rule, zoneTaskByUID(t, uid).Repeats, "the rule is kept")
+	})
+
+	// Risk: a client without a label view drops CATEGORIES, the server keeps the labels, and the
+	// client's copy silently disagrees with the server.
+	t.Run("kept CATEGORIES omits the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		const path = "/dav/projects/36/etag-labels.ics"
+		require.Equal(t, http.StatusCreated, caldavPUT(t, e, path, NewVTodo("etag-labels", "Labelled").Categories("work").Build()).Code)
+
+		rec := caldavPUT(t, e, path, NewVTodo("etag-labels", "Labelled, renamed").Build())
+
+		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, false)
+		labels := storedTask(t, "etag-labels").Labels
+		require.Len(t, labels, 1)
+		assert.Equal(t, "work", labels[0].Title, "the label is kept")
+	})
+
+	// Risk: a value the server cannot read over an empty field renders as "none" on both sides, so
+	// the client would keep showing a due date the server does not have.
+	t.Run("unreadable value omits the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		rec := caldavPUT(t, e, "/dav/projects/36/etag-unreadable.ics", NewVTodo("etag-unreadable", "Unreadable").ExtraProp("DUE:garbage").Build())
+
+		require.Equal(t, http.StatusCreated, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, false)
+	})
+
+	// Risk: an over-strict compare drops the ETag on every PUT, so clients refetch after every edit.
+	// The task carries everything the VTODO renders (no DUE, which would hide DURATION), so a
+	// server-maintained field missing from the client view shows up here.
+	t.Run("unchanged round trip keeps the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		const parentPath = "/dav/projects/36/etag-rt-parent.ics"
+		const path = "/dav/projects/36/etag-rt.ics"
+		start := time.Date(2030, 3, 4, 9, 0, 0, 0, time.UTC)
+		require.Equal(t, http.StatusCreated, caldavPUT(t, e, parentPath, NewVTodo("etag-rt-parent", "Parent").Build()).Code)
+		rich := NewVTodo("etag-rt", "Rich task").
+			Description("Plain words only").
+			Priority(1).
+			Color("#ff0000FF").
+			DtStart(start).
+			Duration("PT1H").
+			Rrule("FREQ=WEEKLY").
+			Categories("rich").
+			AlarmAbsolute(start.Add(-2 * time.Hour)).
+			AlarmRelativeStart("-PT15M").
+			RelatedToParent("etag-rt-parent").
+			Build()
+		require.Equal(t, http.StatusCreated, caldavPUT(t, e, path, rich).Code)
+
+		rec := caldavPUT(t, e, path, getBody(t, e, path))
+
+		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, true)
+		assert.Equal(t, caldavGET(t, e, path).Header().Get("ETag"), rec.Header().Get("ETag"))
+	})
 }

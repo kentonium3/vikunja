@@ -183,15 +183,19 @@ func ListObjects(cal Calendar, a web.Auth) ([]*models.Task, error) {
 
 type PutResult struct {
 	Created bool
-	// Empty when the PUT changed relations: those writes touch a separately loaded task, so the one here is stale.
+	// Empty when the stored task is not what the client sent (RFC 4791 §5.3.4), so the client fetches it:
+	// a kept or unreadable value, or changed relations, whose writes leave the task here stale.
 	ETag string
 }
 
-func etagAfterPut(task *models.Task, relationsChanged bool) string {
-	if relationsChanged {
+func etagAfterPut(stored, sent *models.Task, parsed *ParsedTodo, relationsChanged bool) string {
+	if relationsChanged || parsed.rrule.intent.Kind == models.CalDAVRuleUnreadable || parsed.unreadable != (unreadableProperties{}) {
 		return ""
 	}
-	return TaskETag(task)
+	if RenderTask(clientView(sent, stored)) != RenderTask(stored) {
+		return ""
+	}
+	return TaskETag(stored)
 }
 
 // PutObject stores parsed as uid, the object's name in the request URL.
@@ -235,6 +239,7 @@ func put(ctx context.Context, cal Calendar, a web.Auth, parsed *ParsedTodo, cond
 		return create(ctx, cal, a, parsed, cond)
 	}
 
+	sent := parsed.clientSnapshot()
 	updated := &objectUpdate{
 		cal:    cal,
 		parsed: parsed,
@@ -243,7 +248,7 @@ func put(ctx context.Context, cal Calendar, a web.Auth, parsed *ParsedTodo, cond
 	if err := handler.DoUpdate(ctx, updated, a); err != nil {
 		return PutResult{}, err
 	}
-	return PutResult{ETag: etagAfterPut(updated.Task, updated.relationsChanged)}, nil
+	return PutResult{ETag: etagAfterPut(updated.Task, sent, parsed, updated.relationsChanged)}, nil
 }
 
 // CanCreate refuses a UID the auth can already read, wherever it lives.
@@ -251,13 +256,15 @@ func create(ctx context.Context, cal Calendar, a web.Auth, parsed *ParsedTodo, c
 	if parsed.Title == "" {
 		return PutResult{}, models.ErrTaskCannotBeEmpty{}
 	}
+	// Before newObjectCreate, which takes over parsed.Task and clears its labels and relations.
+	sent := parsed.clientSnapshot()
 	created := newObjectCreate(cal, parsed, cond)
 	if err := handler.DoCreate(ctx, created, a); err != nil {
 		return PutResult{}, err
 	}
 	return PutResult{
 		Created: true,
-		ETag:    etagAfterPut(created.Task, created.relationsChanged),
+		ETag:    etagAfterPut(created.Task, sent, parsed, created.relationsChanged),
 	}, nil
 }
 
