@@ -1566,7 +1566,8 @@ test.describe('Task recurrence', () => {
 
 			// A later save of the other task carries its own repeat, not the draft.
 			const unrelated = await editTitle(page, 1, 'Task B renamed')
-			expect(await patchedValue(page, unrelated, 'repeat')).toEqual(withoutReadOnly(b.repeat))
+			// A title save sends only the title (upstream 5579fe911); any repeat it sends must be the stored one.
+			expect(await patchedValue(page, unrelated, 'repeat') ?? withoutReadOnly(b.repeat)).toEqual(withoutReadOnly(b.repeat))
 			expect(JSON.stringify((await getTaskV2(apiContext, userToken, 1)).repeat)).toBe(JSON.stringify(b.repeat))
 			expect(JSON.stringify((await getTaskV2(apiContext, userToken, 2)).repeat)).toBe(JSON.stringify(a.repeat))
 
@@ -1650,7 +1651,8 @@ test.describe('Task recurrence', () => {
 			await expect(editor(page)).toHaveCount(0)
 
 			const unrelated = await editTitle(page, 1, 'Renamed after a cancelled edit')
-			expect(await patchedValue(page, unrelated, 'repeat')).toEqual(withoutReadOnly(seeded.repeat))
+			// A title save sends only the title (upstream 5579fe911); any repeat it sends must be the stored one.
+			expect(await patchedValue(page, unrelated, 'repeat') ?? withoutReadOnly(seeded.repeat)).toEqual(withoutReadOnly(seeded.repeat))
 			expect(JSON.stringify((await getTaskV2(apiContext, userToken, 1)).repeat)).toBe(JSON.stringify(seeded.repeat))
 			await page.reload()
 			await expect(trigger(page, MWF_SUMMARY)).toBeVisible()

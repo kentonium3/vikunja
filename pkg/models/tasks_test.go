@@ -2162,7 +2162,7 @@ func TestSetTaskDatesRRule(t *testing.T) {
 			n := completeRepeating(&Task{Repeats: "FREQ=DAILY;INTERVAL=3;BYHOUR=9", DueDate: anchor})
 			elapsed := time.Since(start)
 
-			assert.Less(t, elapsed, 50*time.Millisecond)
+			assert.Less(t, elapsed, raceSlowdown*50*time.Millisecond)
 			assert.True(t, n.DueDate.Equal(expected), "expected %v, got %v", expected, n.DueDate)
 		})
 		t.Run("migrated month-end rule from Jan 31 goes to Feb 28, then Mar 31", func(t *testing.T) {
@@ -2268,7 +2268,7 @@ func TestClampRRuleAnchor(t *testing.T) {
 		elapsed := time.Since(start)
 
 		// A loop over the ~105k skipped weeks takes far longer; 50ms leaves room for a loaded CI host.
-		assert.Less(t, elapsed, 50*time.Millisecond)
+		assert.Less(t, elapsed, raceSlowdown*50*time.Millisecond)
 		assert.False(t, got.After(cutoff), "got %v", got)
 		assert.True(t, got.AddDate(0, 0, 7).After(cutoff), "got %v", got)
 		assert.Equal(t, anchor.Weekday(), got.Weekday(), "phase is preserved")

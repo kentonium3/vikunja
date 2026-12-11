@@ -225,7 +225,7 @@ func TestInitialDueBoundRow(t *testing.T) {
 	assert.Equal(t, reasonNoOccurrence, reason)
 	// NFR-001 is 500 ms; the measurement is logged so a slow host shows up before it fails.
 	t.Logf("exhausting search took %s", elapsed)
-	assert.Less(t, elapsed, 500*time.Millisecond)
+	assert.Less(t, elapsed, raceSlowdown*500*time.Millisecond)
 }
 
 // TestInitialDueGuardRefusals keeps guard refusals apart from the bound row above: they return
@@ -347,5 +347,5 @@ func TestInitialDueSubDailyCost(t *testing.T) {
 	assert.Empty(t, reason)
 	assert.True(t, ts(t, zone, "2026-10-28 23:59:31 +01:00").Equal(got), "got %s", got.UTC())
 	t.Logf("SECONDLY search took %s", elapsed)
-	assert.Less(t, elapsed, 500*time.Millisecond)
+	assert.Less(t, elapsed, raceSlowdown*500*time.Millisecond)
 }

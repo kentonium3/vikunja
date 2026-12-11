@@ -261,7 +261,7 @@ func TestRRuleExpansionBombIsRejectedBeforeAllocation(t *testing.T) {
 		start := time.Now()
 		fn()
 		// A gross delay guard; the error assertions check rejection.
-		assert.Less(t, time.Since(start), time.Second)
+		assert.Less(t, time.Since(start), raceSlowdown*time.Second)
 	}
 
 	t.Run("raw rule text", func(t *testing.T) {
@@ -319,7 +319,7 @@ func TestEngineBoundsStoredRules(t *testing.T) {
 		start := time.Now()
 		n := completeRepeating(&Task{Repeats: expansionBomb, DueDate: due})
 		// A gross delay guard; the result assertions check stored-rule behavior.
-		assert.Less(t, time.Since(start), time.Second)
+		assert.Less(t, time.Since(start), raceSlowdown*time.Second)
 		assert.False(t, n.Done)
 		assert.Equal(t, time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC), n.DueDate.UTC())
 		assert.Equal(t, expansionBomb, n.Repeats, "completion does not rewrite the stored rule")
@@ -334,7 +334,7 @@ func TestEngineBoundsStoredRules(t *testing.T) {
 		start := time.Now()
 		n := completeRepeating(&Task{Repeats: worstInBudgetMonthly, DueDate: due})
 		// Allow for dense monthly work under parallel CI load.
-		assert.Less(t, time.Since(start), 15*time.Second, "monthly anchors are not clamped; the budget and the horizon bound the cost. rrule-go v1.9.0's civil-time resolution costs ~1.8x per candidate (#37): measured 3.45 s in parallel CI run 47537567765, 1.65-2.30 s on an i5")
+		assert.Less(t, time.Since(start), raceSlowdown*15*time.Second, "monthly anchors are not clamped; the budget and the horizon bound the cost. rrule-go v1.9.0's civil-time resolution costs ~1.8x per candidate (#37): measured 3.45 s in parallel CI run 47537567765, 1.65-2.30 s on an i5")
 		assert.False(t, n.Done)
 		assert.True(t, n.DueDate.After(now))
 
@@ -369,7 +369,7 @@ func TestEngineBoundsStoredRules(t *testing.T) {
 			n = completeRepeating(&Task{Repeats: denseYearly, DueDate: due})
 		})
 		// Allow CI load; the allocation assertion independently checks materialization.
-		assert.Less(t, time.Since(start), 5*time.Second)
+		assert.Less(t, time.Since(start), raceSlowdown*5*time.Second)
 		assert.Less(t, allocated, uint64(10<<20), "must not materialise the period")
 		assert.True(t, n.Done)
 		assert.True(t, n.DueDate.IsZero(), "dates are left unchanged")
@@ -472,7 +472,7 @@ func TestEngineBoundsStoredRules(t *testing.T) {
 			require.NoError(t, checkRRuleWriteLimits(opt), "the rule is in bounds")
 			start := time.Now()
 			n := completeRepeating(&Task{Repeats: rule, DueDate: time.Date(1900, 1, 1, 9, 0, 0, 0, time.UTC)})
-			assert.Less(t, time.Since(start), 1*time.Second, rule[:40])
+			assert.Less(t, time.Since(start), raceSlowdown*1*time.Second, rule[:40])
 			assert.True(t, n.Done, "never matches")
 		}
 	})
@@ -480,7 +480,7 @@ func TestEngineBoundsStoredRules(t *testing.T) {
 		start := time.Now()
 		n := completeRepeating(&Task{Repeats: "FREQ=SECONDLY;COUNT=10000", DueDate: time.Date(2000, 1, 1, 9, 0, 0, 0, time.UTC)})
 		// Gross delay guard with headroom for parallel CI load.
-		assert.Less(t, time.Since(start), 15*time.Second)
+		assert.Less(t, time.Since(start), raceSlowdown*15*time.Second)
 		assert.True(t, n.Done, "no occurrence is left after now")
 	})
 	t.Run("INTERVAL at the 100-year horizon advances; beyond it the task stays done", func(t *testing.T) {
@@ -997,7 +997,7 @@ func TestNextOccurrenceTiming(t *testing.T) {
 	for _, zone := range []*time.Location{ny, kolkata} {
 		t.Run("dense monthly in "+zone.String(), func(t *testing.T) {
 			n, elapsed := timed(t, zone, &Task{Repeats: worstInBudgetMonthly, DueDate: horizon})
-			assert.Less(t, elapsed, denseCeiling)
+			assert.Less(t, elapsed, raceSlowdown*denseCeiling)
 			assert.False(t, n.Done)
 			assert.True(t, n.DueDate.After(now))
 		})
@@ -1026,7 +1026,7 @@ func TestNextOccurrenceTiming(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, elapsed := timed(t, ny, &Task{Repeats: tc.rule, DueDate: horizon})
-			assert.Less(t, elapsed, ceiling)
+			assert.Less(t, elapsed, raceSlowdown*ceiling)
 		})
 	}
 }
@@ -1153,7 +1153,7 @@ func TestNextOccurrenceLimitsInEveryZone(t *testing.T) {
 				start := time.Now()
 				n := completeRepeatingIn(old, zone)
 				// Gross delay guard; the result assertions check behavior in each zone.
-				assert.Less(t, time.Since(start), time.Second, old.Repeats[:min(len(old.Repeats), 40)])
+				assert.Less(t, time.Since(start), raceSlowdown*time.Second, old.Repeats[:min(len(old.Repeats), 40)])
 				assert.False(t, n.Done, old.Repeats[:min(len(old.Repeats), 40)])
 				assert.True(t, n.DueDate.After(old.DueDate), old.Repeats[:min(len(old.Repeats), 40)])
 			}

@@ -603,7 +603,7 @@ func TestTaskOccurrencesSpringForwardSkip(t *testing.T) {
 			require.NoError(t, err)
 			// Guard against runaway expansion taking minutes or hours, not performance; allow parallel
 			// package load on shared CI runners.
-			assert.Less(t, time.Since(start), 15*time.Second)
+			assert.Less(t, time.Since(start), raceSlowdown*15*time.Second)
 			require.Len(t, answer.Occurrences, len(tc.want), "got %v", answer.Occurrences)
 			for i, w := range tc.want {
 				assert.True(t, answer.Occurrences[i].Equal(w), "date %d: got %v, want %v", i, answer.Occurrences[i], w)
@@ -651,7 +651,7 @@ func TestTaskOccurrencesTiming(t *testing.T) {
 	for _, zone := range []string{"America/New_York", "Asia/Kolkata"} {
 		t.Run("dense monthly in "+zone, func(t *testing.T) {
 			answer, elapsed := timed(t, zone, worstInBudgetMonthly, horizon)
-			assert.Less(t, elapsed, denseCeiling)
+			assert.Less(t, elapsed, raceSlowdown*denseCeiling)
 			assert.Len(t, answer.Occurrences, MaxOccurrencesCount)
 		})
 		t.Run("never-matching in "+zone, func(t *testing.T) {
@@ -681,13 +681,13 @@ func TestTaskOccurrencesTiming(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, elapsed := timed(t, "America/New_York", tc.rule, horizon)
-			assert.Less(t, elapsed, ceiling)
+			assert.Less(t, elapsed, raceSlowdown*ceiling)
 		})
 		// At the horizon a COUNT=10000 rule is exhausted at the first step; from a recent due date
 		// it takes all MaxOccurrencesCount steps, each decrementing COUNT.
 		t.Run(tc.name+" from a recent due date", func(t *testing.T) {
 			answer, elapsed := timed(t, "America/New_York", tc.rule, now.AddDate(0, 0, -1))
-			assert.Less(t, elapsed, ceiling)
+			assert.Less(t, elapsed, raceSlowdown*ceiling)
 			if !strings.Contains(tc.name, "never-matching") {
 				assert.Len(t, answer.Occurrences, MaxOccurrencesCount)
 			}
