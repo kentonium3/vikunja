@@ -430,7 +430,8 @@ func TestPUTOnCollection(t *testing.T) {
 		rec := caldavPUT(t, e, "/dav/projects/36", NewVTodo("uid-caldav-test", "Overwritten via collection").Build())
 
 		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
-		assertETagHeader(t, rec, true)
+		// The body has no CATEGORIES, so fixture task 40 keeps its label: the stored task differs from it.
+		assertETagHeader(t, rec, false)
 		assertSummary(t, e, taskHref, "Overwritten via collection")
 	})
 
@@ -590,13 +591,15 @@ func storedTask(t *testing.T, uid string) *models.Task {
 	return tasks[0]
 }
 
-// What the VTODO renders and the body omits is cleared, what it never renders is kept.
+// What the VTODO renders and the body omits is cleared, what it never renders is kept. Labels are the
+// exception: an absent CATEGORIES keeps them (clients without a label view never send it) and only an
+// explicit empty CATEGORIES: clears them (TestPUTReplacesLabels).
 func TestPUTReplacesTheRepresentation(t *testing.T) {
 	e := setupTestEnv(t)
 
 	s := db.NewSession()
 	_, err := s.ID(int64(40)).
-		Cols("done", "priority", "hex_color", "start_date", "end_date", "percent_done", "repeat_after").
+		Cols("done", "priority", "hex_color", "start_date", "end_date", "percent_done", "repeats").
 		Update(&models.Task{
 			Done:        true,
 			Priority:    3,
@@ -604,7 +607,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 			StartDate:   time.Date(2023, 2, 1, 9, 0, 0, 0, time.UTC),
 			EndDate:     time.Date(2023, 2, 2, 9, 0, 0, 0, time.UTC),
 			PercentDone: 0.5,
-			RepeatAfter: 86400,
+			Repeats:     "FREQ=DAILY;INTERVAL=1",
 		})
 	require.NoError(t, err)
 	label := &models.Label{
@@ -675,7 +678,8 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	assert.True(t, after.DueDate.IsZero(), "due date %s", after.DueDate)
 	assert.True(t, after.StartDate.IsZero(), "start date %s", after.StartDate)
 	assert.Empty(t, after.Reminders)
-	assert.Empty(t, after.Labels)
+	assert.ElementsMatch(t, labelTitlesOf(before.Labels), labelTitlesOf(after.Labels))
+	assert.Contains(t, labelTitlesOf(after.Labels), "replaced-label")
 	assert.Empty(t, after.RelatedTasks[models.RelationKindParenttask])
 
 	// CHILD lines mirror the children's PARENT lines, which clients often send alone.
@@ -684,7 +688,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	// Never rendered, so never the body's to clear. The end has a DUE beside it, which excludes DURATION.
 	assert.True(t, after.EndDate.Equal(before.EndDate), "end date %s", after.EndDate)
 	assert.InDelta(t, 0.5, after.PercentDone, 0.0001)
-	assert.Equal(t, int64(86400), after.RepeatAfter)
+	assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 	require.Len(t, after.Assignees, 1)
 	assert.Equal(t, testuser15.ID, after.Assignees[0].ID)
 	assert.True(t, after.IsFavorite)
@@ -701,6 +705,10 @@ func TestPUTReplacesLabels(t *testing.T) {
 	labels := storedTask(t, "put-labels").Labels
 	require.Len(t, labels, 1)
 	assert.Equal(t, "tag3", labels[0].Title)
+
+	// Only an explicit empty CATEGORIES clears; an absent one keeps (TestPUTReplacesTheRepresentation).
+	require.Equal(t, http.StatusNoContent, caldavPUT(t, e, path, NewVTodo("put-labels", "Labels").ExtraProp("CATEGORIES:").Build()).Code)
+	assert.Empty(t, storedTask(t, "put-labels").Labels)
 }
 
 // A numeric title once turned the label lookup into an ID search.
@@ -998,7 +1006,7 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := setupTestEnv(t)
 			s := db.NewSession()
-			_, err := s.ID(int64(40)).Cols("repeat_after").Update(&models.Task{RepeatAfter: 86400})
+			_, err := s.ID(int64(40)).Cols("repeats").Update(&models.Task{Repeats: "FREQ=DAILY;INTERVAL=1"})
 			require.NoError(t, err)
 			require.NoError(t, s.Commit())
 			s.Close()
@@ -1010,8 +1018,91 @@ func TestPUTCompletesARepeatingTask(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
 			after := storedTask(t, "uid-caldav-test")
 			assert.False(t, after.Done)
-			assert.Equal(t, int64(86400), after.RepeatAfter)
+			assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
 			assert.True(t, after.DueDate.After(before), "due date %s, was %s", after.DueDate, before)
 		})
 	}
+}
+
+func labelTitlesOf(labels []*models.Label) []string {
+	titles := make([]string, 0, len(labels))
+	for _, label := range labels {
+		titles = append(titles, label.Title)
+	}
+	return titles
+}
+
+// RFC 4791 §5.3.4: a PUT whose stored task differs from what the server read from the body answers
+// without an ETag, so the client fetches what was stored instead of trusting its own copy.
+func TestPUTETagReflectsStoredState(t *testing.T) {
+	// Risk: Fantastical drops RRULE to "remove" a repeat, the server keeps the rule, and the client
+	// keeps believing its rule-less copy is current (harness#168).
+	t.Run("kept RRULE omits the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		const rule = "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR"
+		uid := createWeeklySeries(t, e, rule)
+		path := "/dav/projects/36/" + uid + ".ics"
+
+		rec := caldavPUT(t, e, path, rawCalendar(rawTodo(uid)))
+
+		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, false)
+		assert.Equal(t, rule, zoneTaskByUID(t, uid).Repeats, "the rule is kept")
+	})
+
+	// Risk: a client without a label view drops CATEGORIES, the server keeps the labels, and the
+	// client's copy silently disagrees with the server.
+	t.Run("kept CATEGORIES omits the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		const path = "/dav/projects/36/etag-labels.ics"
+		require.Equal(t, http.StatusCreated, caldavPUT(t, e, path, NewVTodo("etag-labels", "Labelled").Categories("work").Build()).Code)
+
+		rec := caldavPUT(t, e, path, NewVTodo("etag-labels", "Labelled, renamed").Build())
+
+		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, false)
+		labels := storedTask(t, "etag-labels").Labels
+		require.Len(t, labels, 1)
+		assert.Equal(t, "work", labels[0].Title, "the label is kept")
+	})
+
+	// Risk: a value the server cannot read over an empty field renders as "none" on both sides, so
+	// the client would keep showing a due date the server does not have.
+	t.Run("unreadable value omits the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		rec := caldavPUT(t, e, "/dav/projects/36/etag-unreadable.ics", NewVTodo("etag-unreadable", "Unreadable").ExtraProp("DUE:garbage").Build())
+
+		require.Equal(t, http.StatusCreated, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, false)
+	})
+
+	// Risk: an over-strict compare drops the ETag on every PUT, so clients refetch after every edit.
+	// The task carries everything the VTODO renders (no DUE, which would hide DURATION), so a
+	// server-maintained field missing from the client view shows up here.
+	t.Run("unchanged round trip keeps the ETag", func(t *testing.T) {
+		e := setupTestEnv(t)
+		const parentPath = "/dav/projects/36/etag-rt-parent.ics"
+		const path = "/dav/projects/36/etag-rt.ics"
+		start := time.Date(2030, 3, 4, 9, 0, 0, 0, time.UTC)
+		require.Equal(t, http.StatusCreated, caldavPUT(t, e, parentPath, NewVTodo("etag-rt-parent", "Parent").Build()).Code)
+		rich := NewVTodo("etag-rt", "Rich task").
+			Description("Plain words only").
+			Priority(1).
+			Color("#ff0000FF").
+			DtStart(start).
+			Duration("PT1H").
+			Rrule("FREQ=WEEKLY").
+			Categories("rich").
+			AlarmAbsolute(start.Add(-2 * time.Hour)).
+			AlarmRelativeStart("-PT15M").
+			RelatedToParent("etag-rt-parent").
+			Build()
+		require.Equal(t, http.StatusCreated, caldavPUT(t, e, path, rich).Code)
+
+		rec := caldavPUT(t, e, path, getBody(t, e, path))
+
+		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
+		assertETagHeader(t, rec, true)
+		assert.Equal(t, caldavGET(t, e, path).Header().Get("ETag"), rec.Header().Get("ETag"))
+	})
 }

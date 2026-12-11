@@ -45,12 +45,24 @@ jobs:
         run: |
           mkdir -p frontend/dist
           touch frontend/dist/index.html
+      # fork-only (harness#191): measure only the lines fork commits and merge resolutions wrote, so an
+      # upstream sync doesn't count upstream's own changes as new. Upstream keeps the config's merge base.
+      - name: fork-only budget patch
+        id: fork
+        if: github.repository != 'go-vikunja/vikunja'
+        run: |
+          git fetch --no-tags https://github.com/go-vikunja/vikunja.git main
+          up=$(git merge-base HEAD FETCH_HEAD)
+          base=$(git merge-base HEAD origin/main)
+          patch="$RUNNER_TEMP/fork-only.patch"
+          python3 .github/scripts/fork_only_patch.py "$base" "$up" > "$patch"
+          echo "arg=--new-from-patch=$patch" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/golangci-lint
         with:
-          args: -c .golangci.budget.yml
+          args: -c .golangci.budget.yml ${{ steps.fork.outputs.arg }}
 
   api-v2-compat:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.repository == 'go-vikunja/vikunja'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,7 +92,7 @@ jobs:
           exit "$status"
 
   api-v1-frozen:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.repository == 'go-vikunja/vikunja'
     runs-on: ubuntu-latest
     permissions:
       contents: read

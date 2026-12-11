@@ -77,7 +77,8 @@ func TestMCPInfo(t *testing.T) {
 			for _, group := range []string{"labels", "tasks_comments"} {
 				assert.ElementsMatch(t, crud, typed[group], group)
 			}
-			assert.ElementsMatch(t, append([]string{"create_bulk", "update_bulk"}, crud...), typed["tasks"])
+			// The occurrence query and preview are typed tools too.
+			assert.ElementsMatch(t, append([]string{"create_bulk", "update_bulk", "occurrences", "occurrences_preview"}, crud...), typed["tasks"], "tasks")
 			assert.ElementsMatch(t, append([]string{"views_buckets", "views_buckets_tasks_update"}, crud...), typed["projects"])
 			assert.ElementsMatch(t, []string{"read_all"}, typed["projects_views"])
 			assert.ElementsMatch(t, []string{"create", "delete", "read_all"}, typed["tasks_assignees"])
