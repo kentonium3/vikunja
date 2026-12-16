@@ -57,6 +57,7 @@ func tasksBulkCreate(ctx context.Context, in *struct {
 	for _, t := range in.Body.Tasks {
 		if t != nil {
 			descriptions = append(descriptions, &t.Description)
+			t.MarkV2Rule()
 		}
 	}
 	if err := convertToHTML(ctx, projectMentionScope(a, in.Project), descriptions...); err != nil {
