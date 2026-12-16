@@ -169,13 +169,9 @@ func updateTaskBucket(s *xorm.Session, a web.Auth, b *TaskBucket) (err error) {
 				// Only reopened occurrences return to the default or previous bucket;
 				// one that had no bucket yet takes the view's fallback bucket.
 				if !task.Done {
-					if view.DefaultBucketID != 0 || oldTaskBucket.BucketID == 0 {
-						b.BucketID, err = getDefaultBucketID(s, view)
-						if err != nil {
-							return err
-						}
-					} else {
-						b.BucketID = oldTaskBucket.BucketID
+					b.BucketID, err = reopenedTaskBucketID(s, view, oldTaskBucket.BucketID)
+					if err != nil {
+						return err
 					}
 					// The task is already in the correct bucket, so there is
 					// nothing to move and no count to bump.
@@ -299,4 +295,14 @@ func (b *TaskBucket) Update(s *xorm.Session, a web.Auth) (err error) {
 		})
 	}
 	return nil
+}
+
+// reopenedTaskBucketID is where a repeating task that reopened on completion goes: the view's
+// default bucket, or its previous bucket when the view has no default. A task that had no bucket
+// takes the view's fallback bucket.
+func reopenedTaskBucketID(s *xorm.Session, view *ProjectView, previousBucketID int64) (int64, error) {
+	if view.DefaultBucketID != 0 || previousBucketID == 0 {
+		return getDefaultBucketID(s, view)
+	}
+	return previousBucketID, nil
 }

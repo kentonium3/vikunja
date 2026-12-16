@@ -216,7 +216,7 @@ func TestTaskCompletionRestore(t *testing.T) {
 
 		code, resp := restoreWith(t, e, token, undo)
 		assert.Equal(t, http.StatusConflict, code)
-		assert.InDelta(t, 4043, resp["code"], 0)
+		assert.InDelta(t, 4046, resp["code"], 0)
 		assert.Contains(t, resp["detail"], restoreConflict)
 		after, remindersAfter := readRestoreTask(t)
 		assert.Equal(t, before.Repeats, after.Repeats)

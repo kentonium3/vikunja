@@ -158,7 +158,7 @@ func init() {
 		"ErrCodeTaskAttachmentNotPreviewable":              reflect.ValueOf(constant.MakeFromLiteral("4038", token.INT, 0)),
 		"ErrCodeTaskCannotBeEmpty":                         reflect.ValueOf(constant.MakeFromLiteral("4001", token.INT, 0)),
 		"ErrCodeTaskCommentDoesNotExist":                   reflect.ValueOf(constant.MakeFromLiteral("4015", token.INT, 0)),
-		"ErrCodeTaskCompletionRestoreConflict":             reflect.ValueOf(constant.MakeFromLiteral("4043", token.INT, 0)),
+		"ErrCodeTaskCompletionRestoreConflict":             reflect.ValueOf(constant.MakeFromLiteral("4046", token.INT, 0)),
 		"ErrCodeTaskDoesNotExist":                          reflect.ValueOf(constant.MakeFromLiteral("4002", token.INT, 0)),
 		"ErrCodeTaskIsInTrash":                             reflect.ValueOf(constant.MakeFromLiteral("4040", token.INT, 0)),
 		"ErrCodeTaskIsNotInTrash":                          reflect.ValueOf(constant.MakeFromLiteral("4042", token.INT, 0)),

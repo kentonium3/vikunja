@@ -192,10 +192,29 @@ func etagAfterPut(stored, sent *models.Task, parsed *ParsedTodo, relationsChange
 	if relationsChanged || parsed.rrule.intent.Kind == models.CalDAVRuleUnreadable || parsed.unreadable != (unreadableProperties{}) {
 		return ""
 	}
-	if RenderTask(clientView(sent, stored)) != RenderTask(stored) {
+	if RenderTask(inStoredOrder(clientView(sent, stored))) != RenderTask(inStoredOrder(stored)) {
 		return ""
 	}
 	return TaskETag(stored)
+}
+
+// inStoredOrder is a copy with labels and reminders in one fixed order. The store sorts both itself
+// (and a relative reminder's time is only computed there), so the order a client sent them in is not
+// a difference between what it sent and what was stored.
+func inStoredOrder(task *models.Task) *models.Task {
+	c := *task
+	c.Labels = slices.Clone(task.Labels)
+	slices.SortStableFunc(c.Labels, func(a, b *models.Label) int {
+		return strings.Compare(a.Title, b.Title)
+	})
+	c.Reminders = slices.Clone(task.Reminders)
+	slices.SortStableFunc(c.Reminders, func(a, b *models.TaskReminder) int {
+		if a.RelativeTo != "" || b.RelativeTo != "" {
+			return cmp.Or(cmp.Compare(a.RelativeTo, b.RelativeTo), cmp.Compare(a.RelativePeriod, b.RelativePeriod))
+		}
+		return a.Reminder.Compare(b.Reminder)
+	})
+	return &c
 }
 
 // PutObject stores parsed as uid, the object's name in the request URL.

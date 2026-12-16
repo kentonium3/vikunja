@@ -42,7 +42,7 @@ func (err ErrTaskCompletionRestoreConflict) Error() string {
 }
 
 // ErrCodeTaskCompletionRestoreConflict holds the unique world-error code of this error.
-const ErrCodeTaskCompletionRestoreConflict = 4043
+const ErrCodeTaskCompletionRestoreConflict = 4046
 
 // HTTPError holds the http error description.
 func (err ErrTaskCompletionRestoreConflict) HTTPError() web.HTTPError {

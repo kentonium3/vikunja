@@ -706,7 +706,10 @@ var upstreamLaterMigrations = []struct {
 	id     string
 	tables []string
 }{
-	{"20261211102651", []string{"teams"}}, // index teams.external_id
+	{"20261104201606", []string{"webhooks"}},                                // webhook enabled flag and owner
+	{"20261206170618", []string{"task_references"}},                         // new table for external links
+	{"20261211102651", []string{"teams"}},                                   // index teams.external_id
+	{"20261215120000", []string{"team_projects", "user_invite_link_teams"}}, // delete shares of deleted teams
 }
 
 func upstreamAfterFixture(t *testing.T, _ preState) []string {
@@ -725,6 +728,17 @@ func changedByLaterUpstream(table string) bool {
 		}
 	}
 	return false
+}
+
+// withoutLaterUpstreamRows drops the row digests of tables later upstream migrations change or create.
+func withoutLaterUpstreamRows(rows map[string]string) map[string]string {
+	out := make(map[string]string, len(rows))
+	for name, digest := range rows {
+		if !changedByLaterUpstream(name) {
+			out[name] = digest
+		}
+	}
+	return out
 }
 
 // withoutLaterUpstream drops the tables later upstream migrations change.
@@ -791,7 +805,7 @@ func assertConvertedU(t *testing.T, x *xorm.Engine, ds *dataset, pre preState) {
 		}
 		assert.Equal(t, shape, post.Shapes[name], "unrelated table %s changed shape", name)
 	}
-	assert.Equal(t, pre.Other, post.Other, "unrelated rows changed")
+	assert.Equal(t, withoutLaterUpstreamRows(pre.Other), withoutLaterUpstreamRows(post.Other), "unrelated rows changed")
 	assertIntegrity(t, x)
 }
 
@@ -957,7 +971,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Equal(t, 1, countOf(post.IDs, rruleIDFilters))
 			assert.Equal(t, withoutLaterUpstream(pre.Shapes), withoutLaterUpstream(post.Shapes), "schema")
 			assert.Equal(t, pre.Core, post.Core)
-			assert.Equal(t, pre.Other, post.Other, "unrelated rows")
+			assert.Equal(t, withoutLaterUpstreamRows(pre.Other), withoutLaterUpstreamRows(post.Other), "unrelated rows")
 			var wantRules, wantBackups []string
 			var wantFlags flagLists
 			for _, tk := range ds.tasks {
@@ -1062,7 +1076,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Equal(t, r.Before, mid.Filters[fmt.Sprintf("%s %d", r.Surface, r.ID)], "%s %d is original", r.Surface, r.ID)
 		}
 		assert.Equal(t, pre.Core, mid.Core, "core task columns")
-		assert.Equal(t, pre.Other, mid.Other, "unrelated rows")
+		assert.Equal(t, withoutLaterUpstreamRows(pre.Other), withoutLaterUpstreamRows(mid.Other), "unrelated rows")
 		for name, shape := range pre.Shapes {
 			if name == "tasks" {
 				continue

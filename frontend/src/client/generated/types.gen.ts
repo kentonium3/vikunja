@@ -6315,7 +6315,7 @@ export type TaskReadOneBodyWritable = {
      */
     bucket_id?: number;
     /**
-     * The completion_undo record of the completion to undo, unchanged. Restores that occurrence (dates, reminders, checklist, exact recurrence rule, done timestamp) only while the task is still as the completion left it; otherwise 409 with code 4043 and nothing changes. Needs write access.
+     * The completion_undo record of the completion to undo, unchanged. Restores that occurrence (dates, reminders, checklist, exact recurrence rule, done timestamp) only while the task is still as the completion left it; otherwise 409 with code 4046 and nothing changes. Needs write access.
      */
     completion_restore?: TaskCompletionRecord;
     /**

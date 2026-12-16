@@ -403,7 +403,8 @@ func TestPUTAnswersTheStoredETag(t *testing.T) {
 		NewVTodo(uid, "Label swapped").Categories("newer-label").Build(),
 		// The re-added older label sorts first on a read.
 		NewVTodo(uid, "Older label re-added").Categories("newer-label", "etag-label").Build(),
-		NewVTodo(uid, "Labels removed").Build(),
+		// Fork: no "Labels removed" step. An omitted CATEGORIES keeps the labels here, so that PUT
+		// answers without an ETag (TestPUTETagReflectsStoredState, "kept CATEGORIES omits the ETag").
 	} {
 		rec := caldavPUT(t, e, path, body)
 		require.Less(t, rec.Code, 300, "Body:\n%s", rec.Body.String())
