@@ -121,6 +121,8 @@
 						/>
 					</div>
 
+					<TaskReferences :task-id="task.id" />
+
 					<!-- Time Tracking -->
 					<div
 						v-if="timeTrackingEnabled && activeSections.timeTracking"
@@ -511,7 +513,7 @@ import {klona} from 'klona/lite'
 
 import {useTask} from '@/composables/useTask'
 import {getHexColor} from '@/helpers/task'
-import {createTaskDraft, mergeTask} from '@/helpers/task'
+import {createTaskDraft, mergeTask, shouldInitEndDateFromDueDate} from '@/helpers/task'
 
 import type {Task as ITask} from '@/client/generated'
 import type {ProjectResponse} from '@/client/queries/projects'
@@ -542,6 +544,7 @@ import RelatedTasks from '@/components/tasks/partials/RelatedTasks.vue'
 import Reminders from '@/components/tasks/partials/Reminders.vue'
 import RepeatAfter, {type RepeatSaveOptions, type RepeatSaveResult} from '@/components/tasks/partials/RepeatAfter.vue'
 import TaskPropertyRow from '@/components/tasks/partials/TaskPropertyRow.vue'
+import TaskReferences from '@/components/tasks/partials/TaskReferences.vue'
 import TaskSubscription from '@/components/misc/Subscription.vue'
 import Dropdown from '@/components/misc/Dropdown.vue'
 import DropdownItem from '@/components/misc/DropdownItem.vue'
@@ -1065,13 +1068,8 @@ async function saveTask(
 
 	currentTask.hex_color = taskColor.value
 
-	// If no end date is being set, but a start date and due date,
-	// use the due date as the end date
-	if (
-		!parseDateOrNull(currentTask.end_date) &&
-		Boolean(parseDateOrNull(currentTask.start_date)) &&
-		Boolean(parseDateOrNull(currentTask.due_date))
-	) {
+	const stored = taskQuery.task.value
+	if (stored && shouldInitEndDateFromDueDate(currentTask, stored)) {
 		currentTask.end_date = currentTask.due_date
 	}
 

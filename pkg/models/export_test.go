@@ -297,3 +297,18 @@ func TestHandleUserDataExportCarriesRepeatsRRule(t *testing.T) {
 	require.NoError(t, json.Unmarshal(task["repeats_rrule"], &got))
 	assert.Equal(t, "FREQ=HOURLY;INTERVAL=1", got)
 }
+
+func TestExportTaskAttachmentsSkipsMissingFileRows(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	files.InitTestFileFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	require.NoError(t, exportTaskAttachments(s, w, []int64{1, 34}))
+	require.NoError(t, w.Close())
+	r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	require.NoError(t, err)
+	require.Len(t, r.File, 1)
+	assert.Equal(t, "files/1", r.File[0].Name)
+}

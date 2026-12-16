@@ -1500,6 +1500,13 @@ definitions:
       id:
         description: The generated ID of this webhook target
         type: integer
+      is_enabled:
+        description: Disabled webhooks do not deliver events.
+        type: boolean
+      owner:
+        allOf:
+        - $ref: '#/definitions/user.User'
+        description: The user whose access controls delivery.
       project_id:
         description: The project ID of the project this webhook target belongs to
         type: integer
@@ -6434,8 +6441,8 @@ paths:
       consumes:
       - application/json
       description: Copies a task with all its properties (labels, assignees, attachments,
-        reminders) into the same project. Creates a "copied from" relation between
-        the new and original task.
+        references, reminders) into the same project. Creates a "copied from" relation
+        between the new and original task.
       parameters:
       - description: The task ID to duplicate
         in: path

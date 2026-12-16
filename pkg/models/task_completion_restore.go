@@ -222,7 +222,7 @@ func (t *Task) RestoreCompletion(s *xorm.Session, a web.Auth, rec *TaskCompletio
 		restored.Reminders = append(restored.Reminders, &TaskReminder{TaskID: t.ID, Reminder: r.Reminder, RelativePeriod: r.RelativePeriod, RelativeTo: ReminderRelation(r.RelativeTo)})
 	}
 	restored.op = &taskOperation{restore: restore}
-	if err := restored.updateSingleTaskInViews(s, a, restoredFields, stored, views); err != nil {
+	if err := restored.updateSingleTaskInViews(s, a, restoredFields, stored, views, nil); err != nil {
 		return err
 	}
 	// The ordinary populated task (identifier, associations), as the caller may read it.

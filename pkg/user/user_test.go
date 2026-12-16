@@ -23,8 +23,10 @@ import (
 	"testing"
 	"time"
 
+	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/events"
+	"code.vikunja.io/api/pkg/mail"
 	"code.vikunja.io/api/pkg/modules/keyvalue"
 	"code.vikunja.io/api/pkg/notifications"
 	"code.vikunja.io/api/pkg/utils"
@@ -788,6 +790,36 @@ func TestUpdateUserPassword(t *testing.T) {
 	})
 }
 
+func TestPasswordResetOnlyNewestTokenWorks(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	defer config.MailerEnabled.Set(config.MailerEnabled.GetBool())
+	config.MailerEnabled.Set(true)
+	defer mail.ResetSent()
+
+	user, err := GetUserWithEmail(s, &User{ID: 1})
+	require.NoError(t, err)
+	request := func() string {
+		mail.ResetSent()
+		require.NoError(t, RequestUserPasswordResetToken(s, user))
+		return tokenFromSentMail(t, "userPasswordReset")
+	}
+	first := request()
+	second := request()
+	// The password change notification reads users from another SQLite connection.
+	config.MailerEnabled.Set(false)
+
+	reset := &PasswordReset{Token: first, NewPassword: "new-password"}
+	_, err = ResetPassword(s, reset)
+	require.ErrorAs(t, err, &ErrInvalidPasswordResetToken{})
+
+	reset.Token = second
+	_, err = ResetPassword(s, reset)
+	require.NoError(t, err)
+}
+
 func TestUserPasswordReset(t *testing.T) {
 	t.Run("normal", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
@@ -998,6 +1030,30 @@ func TestCleanupOldTokens(t *testing.T) {
 			"kind": TokenEmailConfirm,
 		}, false)
 	})
+}
+
+func TestAccountDeletionOnlyNewestTokenWorks(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	defer config.MailerEnabled.Set(config.MailerEnabled.GetBool())
+	config.MailerEnabled.Set(true)
+	defer mail.ResetSent()
+
+	user, err := GetUserWithEmail(s, &User{ID: 1})
+	require.NoError(t, err)
+	request := func() string {
+		mail.ResetSent()
+		require.NoError(t, RequestDeletion(s, user))
+		return tokenFromSentMail(t, "accountDeletionConfirm")
+	}
+	first := request()
+	second := request()
+
+	err = ConfirmDeletion(s, user, first)
+	require.ErrorAs(t, err, &ErrInvalidDeletionToken{})
+	require.NoError(t, ConfirmDeletion(s, user, second))
 }
 
 func TestConfirmDeletion(t *testing.T) {
@@ -1283,5 +1339,66 @@ func TestGetUserBotOwner(t *testing.T) {
 		owner, err := GetUserByID(s, 21)
 		require.NoError(t, err)
 		assert.NotEqual(t, "mutated", owner.Name)
+	})
+}
+
+func TestStatusWritesKeepConcurrentDisable(t *testing.T) {
+	statusOf := func(t *testing.T, id int64) Status {
+		s := db.NewSession()
+		defer s.Close()
+		u := &User{}
+		has, err := s.ID(id).Get(u)
+		require.NoError(t, err)
+		require.True(t, has)
+		return u.Status
+	}
+	disable := func(t *testing.T, id int64) {
+		s := db.NewSession()
+		defer s.Close()
+		require.NoError(t, SetUserStatus(s, &User{ID: id}, StatusDisabled))
+		require.NoError(t, s.Commit())
+	}
+
+	t.Run("lockAccount does not overwrite a disabled account", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		stale := &User{ID: 1, Username: "user1", Email: "user1@example.com", Status: StatusActive}
+		key := stale.GetFailedPasswordAttemptsKey()
+		disable(t, 1)
+
+		lockAccount(stale, key, &AccountLockedAfterInvalidPasswordNotification{User: stale})
+
+		assert.Equal(t, StatusDisabled, statusOf(t, 1))
+		db.AssertMissing(t, "user_tokens", map[string]interface{}{"user_id": 1, "kind": TokenPasswordReset})
+	})
+	t.Run("lockAccount locks an active account", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		u := &User{ID: 1, Username: "user1", Email: "user1@example.com", Status: StatusActive}
+
+		lockAccount(u, u.GetFailedPasswordAttemptsKey(), &AccountLockedAfterInvalidPasswordNotification{User: u})
+
+		assert.Equal(t, StatusAccountLocked, statusOf(t, 1))
+	})
+	t.Run("password reset unlocks a locked account", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+		require.NoError(t, (&User{ID: 3}).SetStatus(s, StatusAccountLocked))
+		_, err := ResetPassword(s, &PasswordReset{Token: "passwordresettesttoken", NewPassword: "12345678"})
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+
+		assert.Equal(t, StatusActive, statusOf(t, 3))
+	})
+	t.Run("UpdateUser does not write a stale status", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		disable(t, 1)
+
+		s := db.NewSession()
+		defer s.Close()
+		_, err := UpdateUser(s, &User{ID: 1, Name: "renamed", Status: StatusActive}, false)
+		require.True(t, err == nil || IsErrUserStatusError(err))
+		require.NoError(t, s.Commit())
+
+		assert.Equal(t, StatusDisabled, statusOf(t, 1))
 	})
 }

@@ -710,7 +710,6 @@ var baseUserUpdateColumns = [...]string{
 	"email",
 	"avatar_provider",
 	"avatar_file_id",
-	"status",
 	"name",
 	"email_reminders_enabled",
 	"discoverable_by_name",
@@ -860,6 +859,20 @@ func UpdateUser(s *xorm.Session, user *User, forceOverride bool) (updatedUser *U
 	}
 
 	return updatedUser, err
+}
+
+// setStatusIf moves the user from one status to another only if the row still
+// has the expected one, and reports whether it did.
+func (u *User) setStatusIf(s *xorm.Session, from, to Status) (changed bool, err error) {
+	n, err := s.
+		Where("id = ? AND status = ?", u.ID, from).
+		Cols("status").
+		Update(&User{Status: to})
+	if err != nil || n == 0 {
+		return false, err
+	}
+	u.Status = to
+	return true, InvalidateSessionAuthCacheOnCommit(s, u.ID)
 }
 
 func SetUserStatus(s *xorm.Session, user *User, status Status) (err error) {

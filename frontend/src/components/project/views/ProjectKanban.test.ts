@@ -2,8 +2,9 @@ import {shallowMount, flushPromises} from '@vue/test-utils'
 import {describe, expect, it, vi, beforeEach} from 'vitest'
 import {createPinia} from 'pinia'
 import {nextTick} from 'vue'
-import draggable from 'zhyswan-vuedraggable'
+import {draggableFor} from '@/components/base/Draggable'
 import {QueryClient, VueQueryPlugin} from '@tanstack/vue-query'
+import Sortable from 'sortablejs'
 
 const sdk = vi.hoisted(() => ({
 	projectViewBucketsTasksList: vi.fn(),
@@ -87,6 +88,8 @@ vi.mock('vue-i18n', async importOriginal => ({
 
 import ProjectKanban from './ProjectKanban.vue'
 import {projectKeys} from '@/client/queries/projects'
+
+const draggable = draggableFor()
 
 let queryClient: QueryClient
 
@@ -197,6 +200,27 @@ describe('ProjectKanban', () => {
 		await flushPromises()
 
 		expect(loadBucketPage).not.toHaveBeenCalled()
+	})
+
+	it('only accepts tasks from other buckets, never projects from the sidebar', async () => {
+		const wrapper = await mountKanban({BucketDraggable: DRAGGABLE_STUB, TaskDraggable: DRAGGABLE_STUB})
+		const target = new Sortable(document.createElement('ul'), {
+			group: taskDraggable(wrapper).vm.$attrs.group as Sortable.GroupOptions,
+		})
+		const source = new Sortable(document.createElement('ul'), {group: 'tasks'})
+		const sidebar = new Sortable(document.createElement('menu'), {group: 'projects'})
+		const group = target.option('group') as Sortable.GroupOptions
+		const item = document.createElement('li')
+		const event = new Event('dragover') as Sortable.SortableEvent
+		try {
+			expect(group.checkPut!(target, source, item, event)).toBe(true)
+			expect(group.checkPut!(target, sidebar, item, event)).toBe(false)
+		} finally {
+			target.destroy()
+			source.destroy()
+			sidebar.destroy()
+			wrapper.unmount()
+		}
 	})
 
 	it('marks the board as dragging while a task is dragged', async () => {

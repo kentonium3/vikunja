@@ -166,10 +166,14 @@ func updateTaskBucket(s *xorm.Session, a web.Auth, b *TaskBucket) (err error) {
 				updateDone(&oldTask, task, completionZone)
 				// Return the structured repeat as advanced by this completion.
 				task.Repeat = taskRepeatFromRRule(task.Repeats)
-				// Only reopened occurrences return to the default or previous bucket.
+				// Only reopened occurrences return to the default or previous bucket;
+				// one that had no bucket yet takes the view's fallback bucket.
 				if !task.Done {
-					if view.DefaultBucketID != 0 {
-						b.BucketID = view.DefaultBucketID
+					if view.DefaultBucketID != 0 || oldTaskBucket.BucketID == 0 {
+						b.BucketID, err = getDefaultBucketID(s, view)
+						if err != nil {
+							return err
+						}
 					} else {
 						b.BucketID = oldTaskBucket.BucketID
 					}

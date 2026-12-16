@@ -3,6 +3,7 @@ import type {TaskInput} from '@/client/queries/taskMutations'
 import {repeatFromSettings} from '@/helpers/rrule'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
 import {getDateWithTime} from '@/helpers/time/getDateWithTime'
+import {parseDateOrNull} from '@/helpers/parseDateOrNull'
 import {cleanupItemText, PREFIXES, type ParsedTaskText, type PrefixMode} from '@/modules/quickAddMagic'
 
 export function createTaskDraft(data: Partial<Task> = {}) {
@@ -75,6 +76,19 @@ export function mergeTask(task: TaskInput, updated: Task): Task {
 		reactions: updated.reactions ?? task.reactions,
 		created_by: updated.created_by ?? task.created_by,
 	}
+}
+
+type TaskDates = Pick<Task, 'start_date' | 'due_date' | 'end_date'>
+
+function hasStartAndDueDate(task: TaskDates): boolean {
+	return Boolean(parseDateOrNull(task.start_date)) && Boolean(parseDateOrNull(task.due_date))
+}
+
+// Only when start and due date first come together: filling on every save would undo a cleared end date.
+export function shouldInitEndDateFromDueDate(draft: TaskDates, saved: TaskDates): boolean {
+	return !parseDateOrNull(draft.end_date) &&
+		hasStartAndDueDate(draft) &&
+		!hasStartAndDueDate(saved)
 }
 
 export function mapTasksDeep(tasks: readonly Task[], id: number, update: (task: Task) => Task): Task[] {
