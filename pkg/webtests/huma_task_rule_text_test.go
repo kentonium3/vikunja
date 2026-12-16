@@ -97,16 +97,16 @@ func TestTaskRuleText_EasterStory(t *testing.T) {
 	e, token := ruleTextSetup(t, "")
 
 	created := ruleTextDo(t, e, http.MethodPost, ruleTextCreate,
-		`{"title":"Easter Monday","due_date":"2027-03-29T09:00:00Z","repeats_rrule":"FREQ=YEARLY;BYEASTER=1"}`,
+		`{"title":"Easter Monday","due_date":"2027-03-29T09:00:00Z","repeats_rrule":"FREQ=DAILY"}`,
 		token, "", http.StatusCreated)
-	text, ok := created["repeats_rrule"].(string)
+	_, ok := created["repeats_rrule"].(string)
 	require.True(t, ok, "the create response carries repeats_rrule: %v", created)
-	assert.Contains(t, text, "FREQ=YEARLY")
-	assert.Contains(t, text, "BYEASTER=1")
 	assert.NotContains(t, created, "max_permission", "the write response adds only repeats_rrule")
 	id := int64(created["id"].(float64))
 	path := fmt.Sprintf("/api/v2/tasks/%d", id)
-	assert.Equal(t, text, storedRule(t, id), "the response shows exactly the stored rule")
+	// BYEASTER is refused as a new v2 rule (harness#148); a stored one (CalDAV, older data) reads and clears.
+	const text = "FREQ=YEARLY;BYEASTER=1"
+	seedStoredRule(t, id, text)
 
 	read := ruleTextRead(t, e, token, path)
 	assert.Equal(t, text, read["repeats_rrule"])
@@ -114,10 +114,10 @@ func TestTaskRuleText_EasterStory(t *testing.T) {
 	byIndex := ruleTextRead(t, e, token, fmt.Sprintf("/api/v2/projects/1/tasks/by-index/%d", int64(created["index"].(float64))))
 	assert.Equal(t, text, byIndex["repeats_rrule"], "the by-index read carries it too")
 
-	changed := ruleTextDo(t, e, http.MethodPatch, path, `{"repeats_rrule":"FREQ=YEARLY;BYEASTER=0"}`, token, ruleTextMerge, http.StatusOK)
+	changed := ruleTextDo(t, e, http.MethodPatch, path, `{"repeats_rrule":"FREQ=YEARLY;BYMONTH=4"}`, token, ruleTextMerge, http.StatusOK)
 	stored := storedRule(t, id)
-	assert.Contains(t, stored, "BYEASTER=0")
-	assert.NotContains(t, stored, "BYEASTER=1")
+	assert.Contains(t, stored, "BYMONTH=4")
+	assert.NotContains(t, stored, "BYEASTER")
 	assert.Equal(t, stored, changed["repeats_rrule"], "the update response shows the new stored rule")
 	assert.NotContains(t, changed, "max_permission", "the write response adds only repeats_rrule")
 	assert.Equal(t, stored, ruleTextRead(t, e, token, path)["repeats_rrule"])
@@ -224,9 +224,9 @@ func TestTaskRuleText_PUT(t *testing.T) {
 		e, token := ruleTextSetup(t, ruleTextDaily)
 		body := readBody(t, e, token)
 		delete(body, "repeat")
-		body["repeats_rrule"] = "FREQ=YEARLY;BYEASTER=1"
+		body["repeats_rrule"] = "FREQ=YEARLY;BYWEEKNO=20"
 		resp := put(t, e, token, body)
-		assert.Contains(t, storedRule(t, 1), "BYEASTER=1")
+		assert.Contains(t, storedRule(t, 1), "BYWEEKNO=20")
 		assert.Equal(t, storedRule(t, 1), resp["repeats_rrule"])
 	})
 
@@ -341,7 +341,11 @@ func TestTaskRuleText_RepresentableTextShowsStructured(t *testing.T) {
 	assert.Contains(t, text, "FREQ=WEEKLY")
 	assert.Contains(t, text, "BYDAY=MO")
 
-	easter := create("FREQ=YEARLY;BYEASTER=1")
+	// BYEASTER is refused as a new v2 rule (harness#148), so it is stored as CalDAV or older data would.
+	daily := create("FREQ=DAILY")
+	easterID := int64(daily["id"].(float64))
+	seedStoredRule(t, easterID, "FREQ=YEARLY;BYEASTER=1")
+	easter := ruleTextRead(t, e, token, fmt.Sprintf("/api/v2/tasks/%d", easterID))
 	assert.Equal(t, true, ruleTextRepeat(t, easter)["read_only"])
 	assert.Contains(t, easter["repeats_rrule"], "BYEASTER=1")
 }

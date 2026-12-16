@@ -506,6 +506,7 @@ func init() {
 		"UpdateUserGeneralSettings":                        reflect.ValueOf(models.UpdateUserGeneralSettings),
 		"UpdateUserSettingsAsAdmin":                        reflect.ValueOf(models.UpdateUserSettingsAsAdmin),
 		"UploadTaskAttachments":                            reflect.ValueOf(models.UploadTaskAttachments),
+		"ValidateNewV2Rule":                                reflect.ValueOf(models.ValidateNewV2Rule),
 		"ValidateRepeat":                                   reflect.ValueOf(models.ValidateRepeat),
 		"ValidateRuleText":                                 reflect.ValueOf(models.ValidateRuleText),
 		"ValidateTokenAndGetOwner":                         reflect.ValueOf(models.ValidateTokenAndGetOwner),

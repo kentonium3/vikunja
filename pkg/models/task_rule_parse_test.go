@@ -121,9 +121,26 @@ func TestParseRuleText_RefusesWhatV183Refused(t *testing.T) {
 		"FREQ=DAILY;UNTIL=2026031;UNTIL=20260311T000000Z",
 		"FREQ=DAILY;UNTIL=2020310;UNTIL=20260311T000000Z",
 		"FREQ=DAILY;UNTIL=202603_0;UNTIL=20260311T000000Z",
+		// Risk: rrule-go v1.12 also reads lower case, RRULE-line parameters and bare-CR folds;
+		// through those spellings an inline DTSTART was silently dropped, or a parameter or fold
+		// silently absorbed (#208).
+		"FREQ=DAILY;dtstart=20260301T090000Z",
+		"FREQ=DAILY;DT\u017fTART=20260301T090000Z", // v1.12.0 folded \u017f to S; v1.12.1 does not
+		"RRULE;X-A=1:FREQ=DAILY;COUNT=3",
+		"FREQ=DAILY;\r COUNT=3",
 	} {
 		_, err := parseRuleText(text)
 		assert.Error(t, err, "v1.8.3 refused %q", text)
+	}
+}
+
+// TestParseRuleText_AcceptsFractionalUntil: v1.8.3 (through time.Parse) accepted a fractional-second
+// UNTIL, which the golden table lacks. Risk: the #208 byte allow-list stops a stored rule from
+// reading.
+func TestParseRuleText_AcceptsFractionalUntil(t *testing.T) {
+	for _, text := range []string{"FREQ=DAILY;UNTIL=20260311T000000.5Z", "FREQ=DAILY;UNTIL=20260311T000000,5Z"} {
+		_, err := parseRuleText(text)
+		assert.NoError(t, err, "v1.8.3 accepted %q", text)
 	}
 }
 
@@ -200,8 +217,10 @@ func TestSearchInitialDueRecoversFromAPanic(t *testing.T) {
 }
 
 // TestParseSitesUseParseRuleText: outside parseRuleText's own file, no non-test file in pkg
-// uses an rrule-go Str* parser (StrToROption, StrToRRule, StrToRRuleSet, StrSliceToRRuleSet...),
-// called or as a function value, under any import name.
+// uses an rrule-go Str* parser (StrToROption, StrToRRule, StrToRRuleSet, StrSliceToRRuleSet...)
+// or rrule.Parser, called or as a function value, under any import name. Risk: a raw-text parse
+// bypasses parseRuleText's frozen grammar (#208). The one exception is checkStrictRule
+// (task_strict_rule.go), which parses only canonical rule text.
 func TestParseSitesUseParseRuleText(t *testing.T) {
 	paths := map[string]bool{"github.com/kentonium3/rrule-go": true, "github.com/teambition/rrule-go": true}
 	var offenders []string
@@ -213,6 +232,7 @@ func TestParseSitesUseParseRuleText(t *testing.T) {
 			filepath.Base(path) == "task_rule_parse.go" {
 			return nil
 		}
+		strictRuleFile := filepath.Base(path) == "task_strict_rule.go"
 		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return err
@@ -234,7 +254,8 @@ func TestParseSitesUseParseRuleText(t *testing.T) {
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			if sel, ok := n.(*ast.SelectorExpr); ok {
-				if x, ok := sel.X.(*ast.Ident); ok && names[x.Name] && strings.HasPrefix(sel.Sel.Name, "Str") {
+				if x, ok := sel.X.(*ast.Ident); ok && names[x.Name] &&
+					(strings.HasPrefix(sel.Sel.Name, "Str") || (sel.Sel.Name == "Parser" && !strictRuleFile)) {
 					offenders = append(offenders, path+": "+x.Name+"."+sel.Sel.Name)
 				}
 			}

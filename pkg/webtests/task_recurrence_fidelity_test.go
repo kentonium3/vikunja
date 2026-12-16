@@ -388,7 +388,7 @@ func TestTaskRecurrenceFidelity(t *testing.T) {
 	t.Run("v2 PATCH of a repeat with 10 BYSETPOS values is accepted", func(t *testing.T) {
 		e, token := setup(t, simpleRule)
 
-		rec := humaRequest(t, e, http.MethodPatch, taskPathV2, `{"repeat":{"freq":"yearly","interval":1,"by_set_pos":[1,2,3,4,5,6,7,8,9,10]}}`, token, mergePatch)
+		rec := humaRequest(t, e, http.MethodPatch, taskPathV2, `{"repeat":{"freq":"yearly","interval":1,"by_day":["mo","tu","we","th","fr","sa","su"],"by_set_pos":[1,2,3,4,5,6,7,8,9,10]}}`, token, mergePatch)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Contains(t, storedRule(t, 1), "BYSETPOS=1,2,3,4,5,6,7,8,9,10")
 	})

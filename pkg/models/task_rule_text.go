@@ -137,7 +137,8 @@ func checkRuleTextStructure(parts map[string]string) error {
 // (validateRRule: syntax, length, bounds, policy), it refuses what RFC 5545 section 3.3.10
 // forbids and rrule-go accepts: a repeated part, COUNT with UNTIL, a COUNT or INTERVAL that is
 // not a positive integer, BY* parts the frequency does not allow, BYSETPOS on its own, a DTSTART,
-// and an UNTIL that is not a UTC date-time. BYEASTER, rrule-go's extension, is accepted. Every
+// and an UNTIL that is not a UTC date-time. BYEASTER, rrule-go's extension, passes here; a v2 write
+// refuses it in checkStrictRule when the rule is new or changed, so a stored one stays editable. Every
 // refusal is ErrInvalidData naming the part. Empty text is refused; clearing is the caller's
 // decision (resolveV2Repeat).
 func ValidateRuleText(text string) (string, error) {
@@ -168,8 +169,9 @@ func ValidateRuleText(text string) (string, error) {
 	return opt.RRuleString(), nil
 }
 
-// ValidateRepeat checks a structured repeat exactly as a structured write does and returns the
-// rule text it would store ("" for nil or no frequency).
+// ValidateRepeat is the validation every structured write runs and returns the rule text it would
+// store ("" for nil or no frequency). A v2 write of a new or changed rule also runs
+// checkStrictRule (ValidateNewV2Rule combines both).
 func ValidateRepeat(r *TaskRepeat) (string, error) {
 	text, err := r.toRRule()
 	if err != nil {

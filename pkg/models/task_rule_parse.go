@@ -26,8 +26,8 @@ import (
 )
 
 // parseRuleText parses stored or incoming RRULE text into an option exactly as rrule-go v1.8.3
-// did, on the stricter v1.9.0 parser. Every non-test parse in this package goes through it
-// (TestParseSitesUseParseRuleText).
+// did, on the stricter v1.9.0 parser. Every non-test parse in this package goes through it, except
+// checkStrictRule, which parses only canonical rule text (TestParseSitesUseParseRuleText).
 //
 // v1.9.0 refuses a DTSTART whose time form does not match UNTIL's, and re-spells a floating or
 // DATE UNTIL without its Z. Vikunja never uses a rule-text DTSTART (the task's due date is the
@@ -103,7 +103,8 @@ func parseRuleText(text string) (*rrule.ROption, error) {
 	}
 
 	rest := strings.Join(kept, ";")
-	if strings.TrimSpace(rest) != rest || strings.HasPrefix(rest, "RRULE:") {
+	if strings.TrimSpace(rest) != rest || strings.HasPrefix(rest, "RRULE:") ||
+		strings.TrimLeft(rest, ruleRemainderBytes) != "" {
 		return nil, fmt.Errorf("unknown RRULE property in %q", rest)
 	}
 	// Lenient: from v1.11.0 rrule-go's default parse refuses RFC 5545-forbidden forms (such as
@@ -115,6 +116,12 @@ func parseRuleText(text string) (*rrule.ROption, error) {
 	opt.Dtstart = dtstart
 	return opt, nil
 }
+
+// ruleRemainderBytes are the only bytes a recur value v1.8.3 accepted can hold ('.' and ',' for a
+// fractional-second UNTIL, which time.Parse reads). From v1.12 rrule-go also reads lower case,
+// parameters on the RRULE line and bare-CR folds; refusing every other byte keeps the frozen
+// grammar (#208).
+const ruleRemainderBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=;,+-."
 
 // rulePropertyName is the upper-cased name before a property line's first ';' or ':'.
 func rulePropertyName(line string) (string, error) {

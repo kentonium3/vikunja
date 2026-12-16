@@ -1172,3 +1172,36 @@ func TestNextOccurrenceLimitsInEveryZone(t *testing.T) {
 		})
 	})
 }
+
+// TestDenseRuleFirstNextDoesNotMaterialiseThePeriod guards GHSA-3v97-p5xq-873w (harness#212): an
+// authenticated user or CalDAV client must not make the server allocate unbounded memory through a
+// repeat rule. Up to rrule-go v1.12.1 one Next built a whole period of a rule without BYSETPOS
+// first; the advisory's rule (every BYMONTH, BYMONTHDAY, BYHOUR, BYMINUTE and BYSECOND value) took
+// 2.5 GB. Vikunja refuses that rule on every write path (length and per-period budget), so the
+// risk left is the densest rule it accepts: v1.12.1 allocates ~1 MB completing it, v1.12.2 ~30 KB.
+func TestDenseRuleFirstNextDoesNotMaterialiseThePeriod(t *testing.T) {
+	advisory := "FREQ=YEARLY;BYMONTH=" + fullList(1, 12) + ";BYMONTHDAY=" + fullList(1, 31) + ";" + fullTimeSet
+	_, err := ValidateNewV2Rule(nil, &advisory)
+	require.Error(t, err, "v2 write")
+	_, ok := NormalizeRRule("RRULE:" + advisory)
+	assert.False(t, ok, "CalDAV import")
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	withFixedNow(t, now)
+	// 366 x 27 = 9,882 and 31 x 24 x 13 = 9,672 occurrences per period: the densest yearly and
+	// monthly rules within maxOccurrencesPerPeriod.
+	worstInBudgetYearly := "FREQ=YEARLY;BYMONTH=" + fullList(1, 12) + ";BYMONTHDAY=" + fullList(1, 31) +
+		";BYHOUR=0,1,2;BYMINUTE=0,1,2;BYSECOND=0,1,2"
+	for _, rule := range []string{worstInBudgetYearly, worstInBudgetMonthly} {
+		canonical, err := ValidateNewV2Rule(nil, &rule)
+		require.NoError(t, err, "accepted on a v2 write: %s", rule)
+		var n *Task
+		allocated := allocatedBytes(func() {
+			n = completeRepeating(&Task{Repeats: canonical, DueDate: now.AddDate(-5, 0, 0)})
+		})
+		assert.False(t, n.Done, rule)
+		assert.True(t, n.DueDate.After(now), rule)
+		// Generous: v1.12.2 allocates ~30 KB here, v1.12.1 ~1 MB (a whole period).
+		assert.Less(t, allocated, uint64(256<<10), "completion must not materialise a whole period: %s", rule)
+	}
+}

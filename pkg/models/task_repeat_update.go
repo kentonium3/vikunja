@@ -140,7 +140,8 @@ func isStaleRawCount(stored, incoming string) bool {
 
 // resolveCreateRepeat decides the stored rule for a task being created: a rule copied from
 // another task's stored rule (copiesStoredRule) skips the creation policy, everything else goes
-// through resolveIncomingRepeat, after resolveV2Repeat maps any v2 rule text.
+// through resolveIncomingRepeat, after resolveV2Repeat maps any v2 rule text, and on a v2 write
+// (MarkV2Rule) through checkStrictRule.
 func resolveCreateRepeat(t *Task) (repeatDecision, error) {
 	if t.copiesStoredRule {
 		return resolveCopiedRepeat(t.Repeats)
@@ -149,10 +150,13 @@ func resolveCreateRepeat(t *Task) (repeatDecision, error) {
 	if err != nil {
 		return repeatDecision{}, err
 	}
-	return resolveIncomingRepeat("", incoming, raw)
+	decision, err := resolveIncomingRepeat("", incoming, raw)
+	return strictDecision(t, decision, err)
 }
 
 // resolveUpdateRepeat is resolveIncomingRepeat for an update, after mapping the v2 rule text.
+// On a v2 write (MarkV2Rule) a new or changed rule must also pass checkStrictRule; the intent
+// paths (completion restore, CalDAV) return before that check.
 func resolveUpdateRepeat(stored string, t *Task) (repeatDecision, error) {
 	if decision, handled, err := t.resolveIntentRepeat(stored); handled || err != nil {
 		return decision, err
@@ -161,7 +165,8 @@ func resolveUpdateRepeat(stored string, t *Task) (repeatDecision, error) {
 	if err != nil {
 		return repeatDecision{}, err
 	}
-	return resolveIncomingRepeat(stored, incoming, raw)
+	decision, err := resolveIncomingRepeat(stored, incoming, raw)
+	return strictDecision(t, decision, err)
 }
 
 // decrementedRule is rule after one completion: COUNT lowered by one when it is above 1.

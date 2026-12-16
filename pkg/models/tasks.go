@@ -94,7 +94,7 @@ type Task struct {
 	Repeats string `xorm:"varchar(500) null" json:"-"`
 	// Structured recurrence pattern for the API. Mirrors RFC 5545 RRULE fields.
 	// Converted to/from the Repeats RRULE string at the API boundary.
-	Repeat *TaskRepeat `xorm:"-" json:"repeat,omitempty" doc:"The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters."`
+	Repeat *TaskRepeat `xorm:"-" json:"repeat,omitempty" doc:"The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters."`
 	// If true, the next occurrence is calculated from the completion date rather than the original due date.
 	RepeatsFromCurrentDate bool `xorm:"null default false" json:"repeats_from_current_date" doc:"When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date."`
 	// The task priority. Can be anything you want, it is possible to sort by this later.
@@ -192,6 +192,11 @@ type Task struct {
 	// never against the creation policy. Unexported: no API payload, import file or column can
 	// set it.
 	copiesStoredRule bool
+
+	// strictRule marks a v2 write (MarkV2Rule): a new or changed rule must conform to RFC 5545
+	// (checkStrictRule). Every v2 task-writing handler must set it; unmarked writes stay lenient
+	// by design. A plain field, not taskOperation, so bulk update's per-task clone keeps it.
+	strictRule bool
 
 	// RepeatsText is the v2 API's repeats_rrule as sent: nil when the field was absent, ""
 	// to clear. Never stored or serialised; resolveV2Repeat maps it onto the write path.

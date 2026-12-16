@@ -2670,7 +2670,7 @@ export type Task = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
     /**
@@ -3083,7 +3083,7 @@ export type TaskCreateBody = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
     /**
@@ -3091,7 +3091,7 @@ export type TaskCreateBody = {
      */
     repeats_from_current_date?: boolean;
     /**
-     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. A new or changed rule must conform to RFC 5545 section 3.3.10 and may not use BYEASTER; otherwise it is refused with 400. An unchanged stored rule is kept as it is. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
      */
     repeats_rrule?: string | null;
     start_date?: string;
@@ -3274,7 +3274,7 @@ export type TaskReadOneBody = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
     /**
@@ -3282,7 +3282,7 @@ export type TaskReadOneBody = {
      */
     repeats_from_current_date?: boolean;
     /**
-     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. A new or changed rule must conform to RFC 5545 section 3.3.10 and may not use BYEASTER; otherwise it is refused with 400. An unchanged stored rule is kept as it is. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
      */
     repeats_rrule?: string | null;
     start_date?: string;
@@ -3645,7 +3645,7 @@ export type TaskWriteBody = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
     /**
@@ -3653,7 +3653,7 @@ export type TaskWriteBody = {
      */
     repeats_from_current_date?: boolean;
     /**
-     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. A new or changed rule must conform to RFC 5545 section 3.3.10 and may not use BYEASTER; otherwise it is refused with 400. An unchanged stored rule is kept as it is. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
      */
     repeats_rrule?: string | null;
     start_date?: string;
@@ -4350,7 +4350,7 @@ export type TrashedTask = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
     /**
@@ -6178,7 +6178,7 @@ export type TaskWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
     /**
@@ -6272,7 +6272,7 @@ export type TaskCreateBodyWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
     /**
@@ -6280,7 +6280,7 @@ export type TaskCreateBodyWritable = {
      */
     repeats_from_current_date?: boolean;
     /**
-     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. A new or changed rule must conform to RFC 5545 section 3.3.10 and may not use BYEASTER; otherwise it is refused with 400. An unchanged stored rule is kept as it is. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
      */
     repeats_rrule?: string | null;
     start_date?: string;
@@ -6349,7 +6349,7 @@ export type TaskReadOneBodyWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
     /**
@@ -6357,7 +6357,7 @@ export type TaskReadOneBodyWritable = {
      */
     repeats_from_current_date?: boolean;
     /**
-     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. A new or changed rule must conform to RFC 5545 section 3.3.10 and may not use BYEASTER; otherwise it is refused with 400. An unchanged stored rule is kept as it is. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
      */
     repeats_rrule?: string | null;
     start_date?: string;
@@ -6527,7 +6527,7 @@ export type TaskWriteBodyWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
     /**
@@ -6535,7 +6535,7 @@ export type TaskWriteBodyWritable = {
      */
     repeats_from_current_date?: boolean;
     /**
-     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. Any RFC 5545 rule part is accepted, plus BYEASTER as a documented extension. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
+     * The task's recurrence as RFC 5545 RRULE text (without DTSTART), e.g. FREQ=WEEKLY;BYDAY=MO. A new or changed rule must conform to RFC 5545 section 3.3.10 and may not use BYEASTER; otherwise it is refused with 400. An unchanged stored rule is kept as it is. UNTIL must be a UTC date-time (ending in Z). On read, the stored rule exactly; absent when the task does not repeat. On write, whichever of repeat and repeats_rrule differs from the stored rule is the change; sending both changed and disagreeing is refused. An empty string clears the recurrence; null is treated as absent. Unchanged text (as a PATCH echoes it) is ignored and repeat decides, exactly as without this field: on PUT, omitting repeat clears the rule. Exception: a stored rule that no longer parses reads with no repeat, so its unchanged text keeps it when repeat is null, omitted or removed; an empty string clears it. A higher COUNT on otherwise unchanged text counts as unchanged, as for repeat, so COUNT cannot be raised through this field alone. Only single-task reads, create and update carry this field; list and bulk endpoints do not.
      */
     repeats_rrule?: string | null;
     start_date?: string;
@@ -6781,7 +6781,7 @@ export type TrashedTaskWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
+     * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
     /**

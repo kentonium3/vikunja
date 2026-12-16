@@ -133,8 +133,8 @@ var rruleIntDomains = []struct {
 	lo, hi int
 	signed bool
 }{
-	// RFC 5545 allows 60 (a leap second); rrule-go's validateBounds does not, so neither do we:
-	// a CalDAV rule with BYSECOND=60 is then dropped like any other invalid rule.
+	// RFC 5545 allows 60 (a leap second); rrule-go refused it before v1.12 and we still do, so
+	// a CalDAV rule with BYSECOND=60 is dropped like any other invalid rule.
 	{"BYSECOND", func(o *rrule.ROption) []int { return o.Bysecond }, 0, 59, false},
 	{"BYMINUTE", func(o *rrule.ROption) []int { return o.Byminute }, 0, 59, false},
 	{"BYHOUR", func(o *rrule.ROption) []int { return o.Byhour }, 0, 23, false},

@@ -63,7 +63,7 @@ func RegisterTaskOccurrencesRoutes(api huma.API) {
 			"at that time in the effective zone; due_date_source is then generated, otherwise explicit. When " +
 			"no date can be selected, due_date is absent, occurrences is empty and reason says why. " +
 			"occurrences are strictly after due_date; render [due_date, ...occurrences] in timezone, as " +
-			"returned. A rule that saving a task would refuse is refused here with the same error: 400 with " +
+			"returned. A rule that saving it as a new rule would refuse is refused here with the same error: 400 with " +
 			"code 2002 and the same detail. The time zone is timezone when sent; otherwise, with task_id or " +
 			"project_id, the zone a change to a task in that project uses (the caller, then the project " +
 			"owner, then the server); without either, the caller's time zone is used, then the server's. An " +
@@ -226,7 +226,7 @@ type previewInput struct {
 }
 
 // tasksOccurrencesPreview refuses shape conflicts with 422 before anything else, then validates
-// the rule with the validator a task write uses and nothing else, so a refusal carries the same code
+// the rule as a v2 write validates a new rule (models.ValidateNewV2Rule) and nothing else, so a refusal carries the same code
 // and message as saving it would (FR-007). Any signed-in caller may preview; with task_id or
 // project_id the caller must be able to read it (authorizeZoneContext), and its project's zone is
 // used.
@@ -245,12 +245,7 @@ func tasksOccurrencesPreview(ctx context.Context, in *struct {
 		return nil, translateDomainError(err)
 	}
 
-	var rule string
-	if body.Repeat != nil {
-		rule, err = models.ValidateRepeat(body.Repeat)
-	} else {
-		rule, err = models.ValidateRuleText(*body.RepeatsRRule)
-	}
+	rule, err := models.ValidateNewV2Rule(body.Repeat, body.RepeatsRRule)
 	if err != nil {
 		return nil, translateDomainError(err)
 	}
