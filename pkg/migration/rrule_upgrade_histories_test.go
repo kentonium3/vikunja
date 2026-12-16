@@ -308,7 +308,9 @@ func tableExists(t *testing.T, x *xorm.Engine, name string) bool {
 	return false
 }
 
-// tableHashes hashes every row of every table except the ones the migrations here rewrite.
+// tableHashes hashes every row of every table except the ones the migrations here rewrite and the
+// ones later upstream migrations change. Those are not even read: on PostgreSQL a cached SELECT * from
+// before a migration added columns fails afterwards ("cached plan must not change result type").
 func tableHashes(t *testing.T, x *xorm.Engine) map[string]string {
 	t.Helper()
 	skip := map[string]bool{"tasks": true, "task_repeat_legacy_backup": true, "saved_filters": true, "project_views": true, "migration": true, "tasks_rrule_tmp": true}
@@ -316,7 +318,7 @@ func tableHashes(t *testing.T, x *xorm.Engine) map[string]string {
 	require.NoError(t, err)
 	out := map[string]string{}
 	for _, m := range metas {
-		if skip[m.Name] {
+		if skip[m.Name] || changedByLaterUpstream(m.Name) {
 			continue
 		}
 		rows, err := x.QueryString("SELECT * FROM " + x.Quote(m.Name))
@@ -730,17 +732,6 @@ func changedByLaterUpstream(table string) bool {
 	return false
 }
 
-// withoutLaterUpstreamRows drops the row digests of tables later upstream migrations change or create.
-func withoutLaterUpstreamRows(rows map[string]string) map[string]string {
-	out := make(map[string]string, len(rows))
-	for name, digest := range rows {
-		if !changedByLaterUpstream(name) {
-			out[name] = digest
-		}
-	}
-	return out
-}
-
 // withoutLaterUpstream drops the tables later upstream migrations change.
 func withoutLaterUpstream(shapes map[string]tableShape) map[string]tableShape {
 	out := make(map[string]tableShape, len(shapes))
@@ -805,7 +796,7 @@ func assertConvertedU(t *testing.T, x *xorm.Engine, ds *dataset, pre preState) {
 		}
 		assert.Equal(t, shape, post.Shapes[name], "unrelated table %s changed shape", name)
 	}
-	assert.Equal(t, withoutLaterUpstreamRows(pre.Other), withoutLaterUpstreamRows(post.Other), "unrelated rows changed")
+	assert.Equal(t, pre.Other, post.Other, "unrelated rows changed")
 	assertIntegrity(t, x)
 }
 
@@ -971,7 +962,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Equal(t, 1, countOf(post.IDs, rruleIDFilters))
 			assert.Equal(t, withoutLaterUpstream(pre.Shapes), withoutLaterUpstream(post.Shapes), "schema")
 			assert.Equal(t, pre.Core, post.Core)
-			assert.Equal(t, withoutLaterUpstreamRows(pre.Other), withoutLaterUpstreamRows(post.Other), "unrelated rows")
+			assert.Equal(t, pre.Other, post.Other, "unrelated rows")
 			var wantRules, wantBackups []string
 			var wantFlags flagLists
 			for _, tk := range ds.tasks {
@@ -1076,7 +1067,7 @@ func TestRRuleUpgradeHistories(t *testing.T) {
 			assert.Equal(t, r.Before, mid.Filters[fmt.Sprintf("%s %d", r.Surface, r.ID)], "%s %d is original", r.Surface, r.ID)
 		}
 		assert.Equal(t, pre.Core, mid.Core, "core task columns")
-		assert.Equal(t, withoutLaterUpstreamRows(pre.Other), withoutLaterUpstreamRows(mid.Other), "unrelated rows")
+		assert.Equal(t, pre.Other, mid.Other, "unrelated rows")
 		for name, shape := range pre.Shapes {
 			if name == "tasks" {
 				continue
