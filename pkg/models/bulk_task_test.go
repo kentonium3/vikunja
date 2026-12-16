@@ -778,6 +778,71 @@ func TestBulkTask_MoveIntoBucket(t *testing.T) {
 		assert.Equal(t, int64(1), bucketOf(t, s, 19, targetView))
 	})
 
+	// Risk (fork): a move that also completes a repeating task reopens it, and the chosen Done
+	// bucket then holds an open task.
+	t.Run("a repeating task completed while chosen into the done bucket reopens outside it", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		markTask(t, s, 19, &Task{Repeats: "FREQ=HOURLY;INTERVAL=1"}, "repeats")
+
+		bt := &BulkTaskUpdate{BulkTask: BulkTask{
+			TaskIDs: []int64{19},
+			Fields:  []string{"project_id", "bucket_id", "done"},
+			Values:  &Task{ProjectID: targetProject, BucketID: doneBucket, Done: true},
+		}}
+		require.NoError(t, bt.Update(s, u))
+		require.NoError(t, s.Commit())
+
+		db.AssertExists(t, "tasks", map[string]interface{}{"id": 19, "done": false}, false)
+		assert.Equal(t, defaultBucket, bucketOf(t, s, 19, targetView))
+	})
+
+	// Risk (fork): landing in the done bucket uses up one occurrence of a COUNT rule, and the final
+	// write must not put the old count back.
+	t.Run("a COUNT rule chosen into the done bucket keeps its decrement", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		const rule = "FREQ=HOURLY;COUNT=3"
+		markTask(t, s, 19, &Task{Repeats: rule}, "repeats")
+
+		bt := &BulkTaskUpdate{BulkTask: BulkTask{
+			TaskIDs: []int64{19},
+			Fields:  []string{"project_id", "bucket_id", "repeats"},
+			Values:  &Task{ProjectID: targetProject, BucketID: doneBucket, Repeats: rule},
+		}}
+		require.NoError(t, bt.Update(s, u))
+		require.NoError(t, s.Commit())
+
+		stored, err := GetTaskSimple(s, &Task{ID: 19})
+		require.NoError(t, err)
+		assert.Equal(t, "FREQ=HOURLY;COUNT=2", stored.Repeats)
+		assert.Equal(t, stored.Repeats, bt.Tasks[0].Repeats)
+	})
+
+	// Risk (fork): carrying the completion's rule back must not discard a rule the same move sets.
+	t.Run("a rule set while chosen into the done bucket is kept", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		const rule = "FREQ=WEEKLY;COUNT=4"
+		bt := &BulkTaskUpdate{BulkTask: BulkTask{
+			TaskIDs: []int64{19},
+			Fields:  []string{"project_id", "bucket_id", "repeats"},
+			Values:  &Task{ProjectID: targetProject, BucketID: doneBucket, Repeats: rule},
+		}}
+		require.NoError(t, bt.Update(s, u))
+		require.NoError(t, s.Commit())
+
+		stored, err := GetTaskSimple(s, &Task{ID: 19})
+		require.NoError(t, err)
+		assert.Equal(t, rule, stored.Repeats)
+	})
+
 	t.Run("limit overrun fails up front and changes nothing", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 		s := db.NewSession()

@@ -1750,7 +1750,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 
 		// A moved completion is placed after updateDone (placeMovedTaskInBuckets, below).
 		if !movedCompletion {
-			err = t.placeMovedTaskInViews(s, a, ot.Done, views, landing)
+			err = t.placeMovedTaskInViews(s, a, ot.Done, ot.Repeats, views, landing)
 			if err != nil {
 				return err
 			}
@@ -2015,7 +2015,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	return updateProjectLastUpdated(s, &Project{ID: t.ProjectID})
 }
 
-func (t *Task) placeMovedTaskInViews(s *xorm.Session, a web.Auth, wasDone bool, views []*ProjectView, landing *Bucket) error {
+func (t *Task) placeMovedTaskInViews(s *xorm.Session, a web.Auth, wasDone bool, storedRepeats string, views []*ProjectView, landing *Bucket) error {
 	for _, view := range views {
 		bucketID, err := movedTaskBucketID(s, view, t.Done, landing)
 		if err != nil {
@@ -2053,6 +2053,11 @@ func (t *Task) placeMovedTaskInViews(s *xorm.Session, a web.Auth, wasDone bool, 
 		if chosen && !wasDone && tb.Task != nil && landing.ID == view.DoneBucketID {
 			t.Done = tb.Task.Done
 			t.DoneAt = tb.Task.DoneAt
+			// Fork: completion also uses up a COUNT rule. A rule this request changes wins over it.
+			if t.Repeats == storedRepeats {
+				t.Repeats = tb.Task.Repeats
+				t.Repeat = tb.Task.Repeat
+			}
 			t.DueDate = tb.Task.DueDate
 			t.StartDate = tb.Task.StartDate
 			t.EndDate = tb.Task.EndDate
@@ -2290,7 +2295,12 @@ func (t *Task) placeTaskInDoneBuckets(s *xorm.Session, a web.Auth, views []*Proj
 // completes it again from the stored rule, and only the final bucket's limit is checked.
 func (t *Task) placeMovedTaskInBuckets(s *xorm.Session, a web.Auth, views []*ProjectView, landing *Bucket) error {
 	for _, view := range views {
-		bucketID, err := movedTaskBucketID(s, view, t.Done, landing)
+		chosen := landing
+		if chosen != nil && !t.Done && chosen.ID == view.DoneBucketID {
+			// The completion reopened the task, so it does not stay in the Done bucket it was moved to.
+			chosen = nil
+		}
+		bucketID, err := movedTaskBucketID(s, view, t.Done, chosen)
 		if err != nil {
 			return err
 		}
