@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"code.vikunja.io/api/pkg/models"
 	"code.vikunja.io/api/pkg/modules/migration"
@@ -40,6 +42,8 @@ type converter struct {
 	projects []*models.ProjectWithTasksAndBuckets
 	tasks    map[string]*models.TaskWithComments
 	items    int64
+	// loc is the zone of the importing owner, in which a monthly due day is read.
+	loc *time.Location
 }
 
 func (c *converter) count(n int) error {
@@ -47,8 +51,11 @@ func (c *converter) count(n int) error {
 	return migration.CheckItemCount(c.items)
 }
 
-func convert(workspaces []workspace, kc *client, spool *migration.SpooledFiles, storage int64) ([]*models.ProjectWithTasksAndBuckets, error) {
-	c := converter{client: kc, spool: spool, storage: storage, tasks: map[string]*models.TaskWithComments{}}
+func convert(workspaces []workspace, kc *client, spool *migration.SpooledFiles, storage int64, loc *time.Location) ([]*models.ProjectWithTasksAndBuckets, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	c := converter{client: kc, spool: spool, storage: storage, loc: loc, tasks: map[string]*models.TaskWithComments{}}
 	for _, ws := range workspaces {
 		parent, err := c.newProject(ws.Name, ws.Description)
 		if err != nil {
@@ -140,7 +147,7 @@ func (c *converter) convertTask(in *task) (*models.TaskWithComments, error) {
 		Title: in.Title, Priority: priorities[in.Priority], StartDate: in.StartDate, DueDate: in.DueDate,
 		Created: in.CreatedAt, Position: float64(in.Position) * 65536, RelatedTasks: models.RelatedTaskMap{},
 	}}
-	t.RepeatMode, t.RepeatAfter = repeat(in.Recurrence)
+	t.Repeats = repeat(in.Recurrence, recurrenceAnchor(in.DueDate, in.StartDate), c.loc)
 	seen := map[[2]string]bool{}
 	for _, l := range in.Labels {
 		key := [2]string{l.Name, strings.ToLower(utils.NormalizeHex(l.Color))}
@@ -185,21 +192,33 @@ func metadata(t *task) string {
 	return md.String()
 }
 
-func repeat(r recurrence) (models.TaskRepeatMode, int64) {
-	if r.Interval >= 1 && r.Interval <= 99 {
-		const day = 86400
-		switch r.Frequency {
-		case "daily":
-			return models.TaskRepeatModeDefault, int64(r.Interval) * day
-		case "weekly":
-			if len(r.Weekdays) == 0 {
-				return models.TaskRepeatModeDefault, int64(r.Interval) * 7 * day
+// repeat converts a Kaneo recurrence to an RRULE; "" means the task imports without recurrence.
+// Daily and weekly intervals of 1-99 and a monthly interval of 1 are supported. A monthly task due on
+// the 29th to 31st (due date, else start date, read in loc, the owner's zone) lands on the last day of shorter months.
+func repeat(r recurrence, due time.Time, loc *time.Location) string {
+	if r.Interval < 1 || r.Interval > 99 {
+		return ""
+	}
+	switch r.Frequency {
+	case "daily":
+		return fmt.Sprintf("FREQ=DAILY;INTERVAL=%d", r.Interval)
+	case "weekly":
+		if len(r.Weekdays) == 0 {
+			return fmt.Sprintf("FREQ=WEEKLY;INTERVAL=%d", r.Interval)
+		}
+	case "monthly":
+		if r.Interval == 1 {
+			if !due.IsZero() {
+				if day := due.In(loc).Day(); day >= 29 {
+					days := make([]string, 0, day-27)
+					for d := 28; d <= day; d++ {
+						days = append(days, strconv.Itoa(d))
+					}
+					return "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=" + strings.Join(days, ",") + ";BYSETPOS=-1"
+				}
 			}
-		case "monthly":
-			if r.Interval == 1 {
-				return models.TaskRepeatModeMonth, 0
-			}
+			return "FREQ=MONTHLY;INTERVAL=1"
 		}
 	}
-	return models.TaskRepeatModeDefault, 0
+	return ""
 }

@@ -20,6 +20,8 @@ import (
 	"context"
 	"time"
 
+	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/modules/migration"
 	"code.vikunja.io/api/pkg/user"
@@ -67,9 +69,31 @@ func (m *Migrator) Migrate(u *user.User) error {
 	if err != nil {
 		return err
 	}
-	projects, err := convert(ws, c, spool, storage)
+	projects, err := convert(ws, c, spool, storage, ownerZone(u))
 	if err != nil {
 		return err
 	}
 	return migration.InsertFromStructureWithFileProvider(projects, u, spool)
+}
+
+// ownerZone is the stored zone of the importing user, else the server zone. The user is re-fetched
+// by id because the import's user does not carry its zone. Zone data never fails an import.
+func ownerZone(u *user.User) *time.Location {
+	s := db.NewSession()
+	defer s.Close()
+
+	stored, err := user.GetUserByID(s, u.ID)
+	if err != nil && !user.IsErrUserStatusError(err) {
+		log.Debugf("[Kaneo Migration] Reading recurrence in the server zone: could not load user %d: %v", u.ID, err)
+		return config.GetTimeZone()
+	}
+	if stored.Timezone == "" || stored.Timezone == "Local" {
+		return config.GetTimeZone()
+	}
+	loc, err := time.LoadLocation(stored.Timezone)
+	if err != nil {
+		log.Debugf("[Kaneo Migration] Reading recurrence in the server zone: user %d has an invalid zone: %v", u.ID, err)
+		return config.GetTimeZone()
+	}
+	return loc
 }
