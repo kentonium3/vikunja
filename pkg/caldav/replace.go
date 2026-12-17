@@ -24,7 +24,8 @@ import (
 	"xorm.io/xorm"
 )
 
-// A PUT replaces what the renderer writes, absent fields included; RRULE is the exception: its four-state decision goes to the model.
+// A PUT replaces what the renderer writes, absent fields included. RRULE's four-state decision goes to the model:
+// an absent RRULE removes the rule too, except on a not-done-to-done completion.
 // A task needs a title, so an absent SUMMARY keeps the stored one, as on main.
 // An end the renderer couldn't express as DURATION is kept unless the client sends one.
 func replaceOwnedFields(stored *models.Task, parsed *ParsedTodo) {

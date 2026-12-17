@@ -697,7 +697,7 @@ func TestPUTReplacesTheRepresentation(t *testing.T) {
 	// Never rendered, so never the body's to clear. The end has a DUE beside it, which excludes DURATION.
 	assert.True(t, after.EndDate.Equal(before.EndDate), "end date %s", after.EndDate)
 	assert.InDelta(t, 0.5, after.PercentDone, 0.0001)
-	assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats)
+	assert.Empty(t, after.Repeats, "an omitted RRULE is replaced by nothing too (caldav-rrule-omit)")
 	require.Len(t, after.Assignees, 1)
 	assert.Equal(t, testuser15.ID, after.Assignees[0].ID)
 	assert.True(t, after.IsFavorite)
@@ -1019,6 +1019,8 @@ func TestPUTClearsAnEndExportedAsDuration(t *testing.T) {
 	assert.True(t, storedTask(t, "put-duration-end").EndDate.IsZero(), "end date %s", storedTask(t, "put-duration-end").EndDate)
 }
 
+// FR-006 (caldav-rrule-omit, lead ruling 2026-12-17). Risk: a client that completes with a short body
+// (no RRULE) ends the series. A not-done-to-done completion without RRULE keeps the rule and advances.
 func TestPUTCompletesARepeatingTask(t *testing.T) {
 	for name, body := range map[string]string{
 		"with DUE": NewVTodo("uid-caldav-test", "Title Caldav Test").Due(time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)).Status("COMPLETED").Build(),
@@ -1057,19 +1059,29 @@ func labelTitlesOf(labels []*models.Label) []string {
 // RFC 4791 §5.3.4: a PUT whose stored task differs from what the server read from the body answers
 // without an ETag, so the client fetches what was stored instead of trusting its own copy.
 func TestPUTETagReflectsStoredState(t *testing.T) {
-	// Risk: Fantastical drops RRULE to "remove" a repeat, the server keeps the rule, and the client
-	// keeps believing its rule-less copy is current (harness#168).
-	t.Run("kept RRULE omits the ETag", func(t *testing.T) {
+	// Risk: Fantastical and Thunderbird drop RRULE to "remove" a repeat (rrule.11 captures,
+	// 2026-12-15/16). If the server keeps the rule, the removal is lost; if it removes the rule but
+	// withholds the ETag, every removal costs the client a refetch (harness#168, harness#200).
+	t.Run("omitted RRULE removes the rule and answers with the GET's ETag", func(t *testing.T) {
 		e := setupTestEnv(t)
 		const rule = "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR"
 		uid := createWeeklySeries(t, e, rule)
 		path := "/dav/projects/36/" + uid + ".ics"
+		// The client's copy is the server's own rendering without its RRULE line, as both clients send it.
+		read := getBody(t, e, path)
+		line := rruleLine(read)
+		require.NotEmpty(t, line)
+		sent := strings.Replace(read, line+"\n", "", 1)
+		require.Empty(t, rruleLine(sent))
 
-		rec := caldavPUT(t, e, path, rawCalendar(rawTodo(uid)))
+		rec := caldavPUT(t, e, path, sent)
 
 		require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
-		assertETagHeader(t, rec, false)
-		assert.Equal(t, rule, zoneTaskByUID(t, uid).Repeats, "the rule is kept")
+		assertETagHeader(t, rec, true)
+		after := caldavGET(t, e, path)
+		assert.Equal(t, after.Header().Get("ETag"), rec.Header().Get("ETag"), "the PUT's ETag is the stored task's")
+		assert.Empty(t, zoneTaskByUID(t, uid).Repeats, "the rule is removed")
+		assert.Empty(t, rruleLine(after.Body.String()), "and no longer served")
 	})
 
 	// Risk: a client without a label view drops CATEGORIES, the server keeps the labels, and the

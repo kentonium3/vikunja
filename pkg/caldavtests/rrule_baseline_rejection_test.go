@@ -323,8 +323,9 @@ func rbAssertControlApplied(t *testing.T, e *echo.Echo, v rbVariant, family stri
 	assert.Equal(t, []string{rbRelTarget}, p["RELATED-TO"], "and no other relation")
 	assert.Contains(t, body, "TRIGGER;VALUE=DATE-TIME:20300105T090000Z")
 	if v.op == "update" {
-		assert.Equal(t, []string{rbSeedRule}, p["RRULE"], "the stored recurrence still renders, on the target VTODO")
-		assert.Equal(t, rbSeedRule, zoneTaskByUID(t, rbRejectUID).Repeats, "the accepted PUT kept the API-owned rule")
+		// caldav-rrule-omit: the control carries no RRULE, so the accepted PUT removes the seeded rule.
+		assert.Empty(t, p["RRULE"], "the omitted recurrence is no longer rendered")
+		assert.Empty(t, zoneTaskByUID(t, rbRejectUID).Repeats, "the accepted PUT removed the omitted rule")
 	}
 	if family == "C02-later-vtodo" {
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": v.uid() + "-later"})
@@ -332,8 +333,8 @@ func rbAssertControlApplied(t *testing.T, e *echo.Echo, v rbVariant, family stri
 }
 
 // rbAssertPlainControlApplied reads back a control that carries only a title and a due date: the
-// omitted relations and alarms are replaced by nothing, while an update keeps the seeded labels
-// (an absent CATEGORIES leaves them alone) and a seeded recurrence is untouched.
+// omitted relations, alarms and recurrence are replaced by nothing (caldav-rrule-omit), while an update
+// keeps the seeded labels (an absent CATEGORIES leaves them alone).
 func rbAssertPlainControlApplied(t *testing.T, e *echo.Echo, v rbVariant, later bool) {
 	t.Helper()
 	body := getBody(t, e, "/dav/projects/36/"+v.uid()+".ics")
@@ -348,9 +349,7 @@ func rbAssertPlainControlApplied(t *testing.T, e *echo.Echo, v rbVariant, later 
 	}
 	assert.Empty(t, p["RELATED-TO"], "no relation was requested")
 	assert.NotContains(t, body, "BEGIN:VALARM", "no alarm was requested")
-	if v.op == "update" {
-		assert.Equal(t, []string{rbSeedRule}, p["RRULE"])
-	}
+	assert.Empty(t, p["RRULE"], "no recurrence was requested")
 	if later {
 		db.AssertMissing(t, "tasks", map[string]interface{}{"uid": v.uid() + "-later"})
 	}

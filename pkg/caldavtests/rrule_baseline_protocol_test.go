@@ -482,7 +482,7 @@ func rbConfigureDoneBucket(t *testing.T) {
 
 // The four-state RRULE ownership of a PUT (FR-001 to FR-005), on both the object and the collection
 // route, for existing and for new tasks. Each outcome is read back from the database, GET and REPORT.
-// Risks: a partial client silently ends the series (omitted); an edited rule is ignored (valid, lower
+// Risks: a client's removal by omission is lost (omitted, caldav-rrule-omit); an edited rule is ignored (valid, lower
 // case on the wire); a clear is ignored (empty); an unreadable rule clears or goes unreported
 // (malformed). The fresh-UID rows show a create establishes exactly what an accepted rule says.
 func TestRRuleBaselinePUTOwnsRecurrence(t *testing.T) {
@@ -490,12 +490,12 @@ func TestRRuleBaselinePUTOwnsRecurrence(t *testing.T) {
 	const replaced = "FREQ=DAILY;INTERVAL=1;COUNT=3" // the lower-case valid input, canonical
 	inputs := []struct {
 		id, line string
-		// existing: "" keeps the stored rule, "clear" removes it, otherwise the tokens the new rule has.
+		// existing: "keep" keeps the stored rule, "clear" removes it, "replace" stores the new rule.
 		existing string
 		fresh    bool // a new task stores the replacement rule
 		logged   int
 	}{
-		{"omitted", "", "keep", false, 0},
+		{"omitted", "", "clear", false, 0}, // caldav-rrule-omit FR-001: a non-completing PUT without RRULE removes the rule
 		{"valid", "rrule:freq=daily;interval=1;count=3", "replace", true, 0},
 		{"empty", "rrule:", "clear", false, 0},
 		{"malformed", "RRULE:FREQ=SOMETIMES;INTERVAL=banana", "keep", false, 1},
@@ -532,7 +532,7 @@ func TestRRuleBaselinePUTOwnsRecurrence(t *testing.T) {
 					assert.Equal(t, stored, got.Repeats, "the stored rule is untouched")
 					rbReadback(t, e, s.Path, s.UID, stored)
 				case "clear":
-					assert.Empty(t, got.Repeats, "the explicit empty RRULE cleared the rule")
+					assert.Empty(t, got.Repeats, "the rule was removed")
 					rbReadback(t, e, s.Path, s.UID, "")
 				case "replace":
 					assert.Equal(t, replaced, got.Repeats, "the new rule replaced the old one")

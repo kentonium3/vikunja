@@ -99,8 +99,25 @@ func TestTaskCompletionCalDAVIntent(t *testing.T) {
 		assert.Equal(t, "FREQ=WEEKLY;COUNT=2", read.Repeats)
 	})
 
-	t.Run("omitted and unreadable keep the stored rule", func(t *testing.T) {
-		assert.Equal(t, stored, update(t, false, ClassifyCalDAVRRule(false, "")).Repeats)
+	// caldav-rrule-omit: an omitted RRULE removes the rule on an ordinary update (FR-001), but a
+	// not-done-to-done completion keeps it and advances (FR-006, lead ruling 2026-12-17); an
+	// unreadable one keeps it either way (FR-002).
+	t.Run("omitted on an update removes the stored rule", func(t *testing.T) {
+		read := update(t, false, ClassifyCalDAVRRule(false, ""))
+		assert.Empty(t, read.Repeats)
+		assert.False(t, read.Done)
+		assert.True(t, due.Equal(read.DueDate), "due date unchanged: %v", read.DueDate)
+	})
+
+	t.Run("omitted on a completion keeps the stored rule and advances", func(t *testing.T) {
+		read := update(t, true, ClassifyCalDAVRRule(false, ""))
+		assert.False(t, read.Done, "reopened for the next occurrence")
+		assert.Contains(t, read.Repeats, "COUNT=1", "the completion consumed one occurrence of the kept rule")
+		assert.Contains(t, read.Repeats, "DTSTART:20261201T090000Z")
+		assert.True(t, read.DueDate.After(due), "advanced: %v", read.DueDate)
+	})
+
+	t.Run("unreadable keeps the stored rule", func(t *testing.T) {
 		assert.Equal(t, stored, update(t, false, ClassifyCalDAVRRule(true, "FREQ=DAILY;COUNT=0")).Repeats)
 	})
 

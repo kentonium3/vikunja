@@ -29,7 +29,8 @@ import (
 type CalDAVRuleKind int
 
 const (
-	// CalDAVRuleOmitted: the VTODO has no RRULE property. The stored rule is kept.
+	// CalDAVRuleOmitted: the VTODO has no RRULE property. The rule is removed, as for an explicit clear,
+	// except on a not-done-to-done completion, which keeps the stored rule and advances it.
 	CalDAVRuleOmitted CalDAVRuleKind = iota
 	// CalDAVRuleValid: a readable, accepted rule (CalDAVRuleIntent.Rule, canonical).
 	CalDAVRuleValid
@@ -114,10 +115,12 @@ func (t *Task) operation() *taskOperation {
 }
 
 // SetCalDAVRuleIntent records how this CalDAV PUT carried the RRULE. The update then selects the
-// rule under the write lock: omitted and unreadable keep the stored rule; a valid rule that is
-// the locked occurrence's own rendering (including one with a higher COUNT, a stale client's)
-// keeps the exact stored text; any other valid rule replaces it before the completion advances;
-// an explicit clear removes it and the completion does not advance.
+// rule under the write lock: unreadable keeps the stored rule; a valid rule that is the locked
+// occurrence's own rendering (including one with a higher COUNT, a stale client's) keeps the exact
+// stored text; any other valid rule replaces it before the completion advances; an explicit clear
+// removes it and the completion does not advance; an omitted rule removes it too, except on a
+// not-done-to-done completion, where it keeps the stored rule and the completion advances (a client
+// that completes with a short body must not end the series).
 func (t *Task) SetCalDAVRuleIntent(intent CalDAVRuleIntent) {
 	op := t.operation()
 	op.caldav, op.rule = true, intent
@@ -165,11 +168,15 @@ func (t *Task) beginOperation(s *xorm.Session, locked *Task) *completionPre {
 	return nil
 }
 
+// completesFromOpen reports a CalDAV write that moves the write-locked task from not done to done.
+func (t *Task) completesFromOpen() bool {
+	return t.op != nil && t.op.caldav && !t.op.locked.Done && t.Done
+}
+
 // clearsWithoutAdvance is an explicit CalDAV clear that completes a previously recurring open
 // task: the one case where the early done-bucket routing would step the stored rule.
 func (t *Task) clearsWithoutAdvance() bool {
-	return t.op != nil && t.op.caldav && t.op.rule.Kind == CalDAVRuleClear &&
-		t.op.locked.isRepeating() && !t.op.locked.Done && t.Done
+	return t.completesFromOpen() && t.op.rule.Kind == CalDAVRuleClear && t.op.locked.isRepeating()
 }
 
 // shapeCompletion adjusts the task a completion steps from: an explicit CalDAV clear steps
@@ -220,14 +227,15 @@ func (t *Task) resolveIntentRepeat(stored string) (decision repeatDecision, hand
 	}
 	// The hydrated projection of the pre-lock read must not disagree with the selected text.
 	t.Repeat, t.RepeatsText = nil, nil
-	if op.rule.Kind == CalDAVRuleClear {
+	if op.rule.Kind == CalDAVRuleClear || (op.rule.Kind == CalDAVRuleOmitted && !t.completesFromOpen()) {
 		return repeatDecision{}, true, nil
 	}
 	if op.rule.Kind == CalDAVRuleValid && !t.isCalDAVEcho(stored, op.rule.Rule) {
 		decision, err = resolveIncomingRepeat(stored, nil, op.rule.Rule)
 		return decision, true, err
 	}
-	// Omitted, unreadable and echoed rules keep the locked text byte-identical.
+	// Unreadable and echoed rules, and an omitted rule on a completion, keep the locked text
+	// byte-identical.
 	return repeatDecision{Repeats: stored, Keep: true}, true, nil
 }
 

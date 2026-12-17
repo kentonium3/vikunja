@@ -207,9 +207,9 @@ func TestPUTRejectsUnsupportedRecurrenceSets(t *testing.T) {
 			after := stateOf(t, uid)
 			assert.Equal(t, "Reject set", after.Title)
 			assert.Equal(t, 1, after.Labels)
-			assert.Equal(t, "FREQ=DAILY;INTERVAL=1", after.Repeats, "an accepted PUT keeps the stored recurrence")
+			assert.Empty(t, after.Repeats, "an accepted PUT without RRULE removes the stored recurrence (caldav-rrule-omit)")
 			assertIntendedMutation(t, e, updatePath)
-			assert.Equal(t, "RRULE:FREQ=DAILY;INTERVAL=1", rruleLine(getBody(t, e, updatePath)))
+			assert.Empty(t, rruleLine(getBody(t, e, updatePath)))
 		})
 	}
 
@@ -278,17 +278,18 @@ func createWeeklySeries(t *testing.T, e *echo.Echo, rule string) string {
 	return uid
 }
 
-// Controls that outlive Mission 1's non-owning PUT: an omitted RRULE and a malformed one keep the stored
-// rule's selectors and limit, and neither establishes recurrence on create. Replacing and clearing are
-// asserted in TestRRuleBaselinePUTOwnsRecurrence. Risk: a partial or malformed PUT silently drops selectors.
-func TestPUTKeepsRecurrenceWhenOmittedOrMalformed(t *testing.T) {
+// An update that omits RRULE removes the stored rule (caldav-rrule-omit FR-001); a malformed one keeps
+// the stored rule's selectors and limit (FR-002). Neither establishes recurrence on create. Replacing and
+// clearing are asserted in TestRRuleBaselinePUTOwnsRecurrence. Risks: a client's removal by omission is
+// lost; a malformed PUT silently drops selectors.
+func TestPUTRecurrenceWhenOmittedOrMalformed(t *testing.T) {
 	const rule = "FREQ=WEEKLY;INTERVAL=2;COUNT=10;BYDAY=MO,WE,FR"
 	const rendered = "RRULE:" + rule
 	for name, line := range map[string]string{
 		"omitted":   "",
 		"malformed": "RRULE:FREQ=SOMETIMES;INTERVAL=banana",
 	} {
-		t.Run(name+" on update keeps the stored rule", func(t *testing.T) {
+		t.Run(name+" on update", func(t *testing.T) {
 			e := setupTestEnv(t)
 			uid := createWeeklySeries(t, e, rule)
 			path := "/dav/projects/36/" + uid + ".ics"
@@ -301,9 +302,14 @@ func TestPUTKeepsRecurrenceWhenOmittedOrMalformed(t *testing.T) {
 			}
 			rec := caldavPUT(t, e, path, rawCalendar(rawTodo(uid, extra...)))
 			require.Equal(t, http.StatusNoContent, rec.Code, "Body:\n%s", rec.Body.String())
-			assert.Equal(t, rule, zoneTaskByUID(t, uid).Repeats)
 			after := getBody(t, e, path)
-			assert.Equal(t, rendered, rruleLine(after), "the same full rule renders after the PUT")
+			if line == "" {
+				assert.Empty(t, zoneTaskByUID(t, uid).Repeats, "an omitted RRULE removes the stored rule")
+				assert.Empty(t, rruleLine(after), "and it is no longer rendered")
+			} else {
+				assert.Equal(t, rule, zoneTaskByUID(t, uid).Repeats, "a malformed RRULE keeps the stored rule")
+				assert.Equal(t, rendered, rruleLine(after), "the same full rule renders after the PUT")
+			}
 			assert.Contains(t, after, "\nSUMMARY:Reject set\n", "the PUT itself was applied")
 		})
 		t.Run(name+" on create stores no recurrence", func(t *testing.T) {
