@@ -70,6 +70,7 @@ func failedPrecondition(err error) (xml.Name, bool) {
 		return calDAVName("no-uid-conflict"), true
 	// RFC 4791 §5.3.2.1: the app answers a body it refuses with 412 or 400, which a client reads as a failed If-Match or its own mistake.
 	case errors.Is(err, caldavpkg.ErrMissingUID),
+		errors.Is(err, caldavpkg.ErrUnsupportedRecurrenceSet),
 		errors.As(err, &validation),
 		errors.As(err, &empty),
 		errors.Is(err, richtext.ErrTooManyTableCells):

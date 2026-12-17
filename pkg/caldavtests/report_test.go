@@ -496,12 +496,12 @@ func TestReportCalendarQueryTimeRange(t *testing.T) {
 		Due(time.Date(2033, time.January, 3, 10, 0, 0, 0, time.UTC)).
 		Build())
 	require.Equal(t, http.StatusCreated, rec.Code, "Body:\n%s", rec.Body.String())
-	// A PUT does not read RRULE.
+	// A PUT does not read RRULE: the recurrence is stored directly.
 	s := db.NewSession()
 	defer s.Close()
 	_, err := s.Where(builder.Eq{"uid": "time-range-repeating"}).
-		Cols("repeat_after").
-		Update(&models.Task{RepeatAfter: 7 * 24 * 3600})
+		Cols("repeats").
+		Update(&models.Task{Repeats: "FREQ=WEEKLY;INTERVAL=1"})
 	require.NoError(t, err)
 	require.NoError(t, s.Commit())
 

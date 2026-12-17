@@ -56,6 +56,7 @@ func tasksBulkUpdate(ctx context.Context, in *struct {
 	}
 	bt := &in.Body
 	if bt.Values != nil {
+		bt.Values.MarkV2Rule()
 		if err := convertToHTML(ctx, bulkMentionScope(a, bt), &bt.Values.Description); err != nil {
 			return nil, translateDomainError(err)
 		}
