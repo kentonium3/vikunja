@@ -1,3 +1,4 @@
+import {computed} from 'vue'
 import {useMutation} from '@tanstack/vue-query'
 import type {Task} from '@/client/generated'
 import {restoreCompletionMutationOptions} from '@/client/queries/taskCompletionUndo'
@@ -52,5 +53,7 @@ export function useTaskCompletion(update = useUpdateTaskMutation()) {
 		}
 	}
 
-	return {setDone, isPending: update.isPending}
+	// Fork: a restore in flight counts as pending, so no other save of the task can overwrite the restored schedule.
+	const isPending = computed(() => update.isPending.value || restore.isPending.value)
+	return {setDone, isPending}
 }

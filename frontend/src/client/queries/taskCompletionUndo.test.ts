@@ -114,6 +114,29 @@ describe('completion undo', () => {
 		expect(sdk.patchTasksRead.mock.calls[1]![0].body).toEqual([{op: 'add', path: '/completion_restore', value: record}])
 	})
 
+	// Risk (Codex review of the sync): a detail-view save while the restore is in flight writes the advanced
+	// schedule back over the restored one. The restore must count as pending.
+	it('reports pending while the restore of a recurring completion is in flight', async () => {
+		const client = new QueryClient()
+		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 5, done: false, completion_undo: record}})
+		let completion: ReturnType<typeof useTaskCompletion> | undefined
+		mount(defineComponent({setup() {
+			completion = useTaskCompletion()
+			return () => null
+		}}), {global: {plugins: [[VueQueryPlugin, {queryClient: client}]]}})
+		const result = await completion!.setDone({id: 5, done: false}, true)
+		let respond: (value: unknown) => void = () => {}
+		sdk.patchTasksRead.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+		const undone = result!.undo()
+		await flushPromises()
+		expect(completion!.isPending.value).toBe(true)
+
+		respond({data: {id: 5, done: false}})
+		await undone
+		await flushPromises()
+		expect(completion!.isPending.value).toBe(false)
+	})
+
 	it('undoes a completion without a record by the opposite check', async () => {
 		const client = new QueryClient()
 		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 6, done: true}})

@@ -606,7 +606,7 @@ const {t} = useI18n({useScope: 'global'})
 
 const projectList = useProjects()
 const updateTask = useUpdateTaskMutation()
-const {setDone} = useTaskCompletion(updateTask)
+const {setDone, isPending: completionPending} = useTaskCompletion(updateTask)
 const deleteTaskMutation = useDeleteTaskMutation()
 const restoreTaskMutation = useRestoreTaskMutation()
 const favoriteTask = useFavoriteTaskMutation()
@@ -619,7 +619,7 @@ const taskMutating = computed(() => [
 	favoriteTask,
 	duplicateTask,
 	markTaskRead,
-].some(mutation => mutation.isPending.value))
+].some(mutation => mutation.isPending.value) || completionPending.value)
 const configStore = useConfigStore()
 const authStore = useAuthStore()
 const timeTrackingEnabled = computed(() => configStore.isProFeatureEnabled(PRO_FEATURE.TIME_TRACKING)
@@ -1064,7 +1064,8 @@ async function saveTask(
 		currentTask = klona(task.value)
 	}
 
-	if (!canWrite.value) {
+	// A completion or its Undo in flight would be overwritten by (or overwrite) this save.
+	if (!canWrite.value || completionPending.value) {
 		return
 	}
 
@@ -1139,7 +1140,7 @@ async function deleteTask() {
 
 async function toggleTaskDone() {
 	const saved = taskQuery.task.value
-	if (!saved || !canWrite.value || updateTask.isPending.value) return
+	if (!saved || !canWrite.value || completionPending.value) return
 	const result = await setDone(saved, !saved.done)
 	if (result) notifyTaskCompletion(result)
 	return result
