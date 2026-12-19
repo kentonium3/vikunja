@@ -31,7 +31,8 @@ MANIFESTS = (MANIFEST, DOCKER_MANIFEST)
 INDEXES = (INDEX, DOCKER_INDEX)
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}\Z')
 HEX = re.compile(r'[0-9a-f]{64}\Z')
-TAG = re.compile(r'v2\.8\.0-rrule\.[0-9]+\Z')
+# Release tags of the RRULE preview line on any upstream v2 base, such as v2.8.0-rrule.12 or v2.9.1-rrule.13.
+TAG = re.compile(r'v2\.[0-9]+\.[0-9]+-rrule\.[0-9]+\Z')
 TARGET = 'app/vikunja/vikunja'
 
 

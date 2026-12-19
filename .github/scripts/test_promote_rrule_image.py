@@ -167,6 +167,11 @@ class PrepareTests(unittest.TestCase):
         self.bundle = Bundle(self.temp.name, 'v2.8.0-rrule.6')
         self.bundle.prepare()
 
+    # Risk (rrule.13): the tag pattern pinned the v2.8.0 base and refused a release on a newer upstream base.
+    def test_positive_zip_executable_on_a_newer_v2_base(self):
+        self.bundle = Bundle(self.temp.name, 'v2.9.1-rrule.13')
+        self.assertEqual(self.bundle.prepare()['tag'], 'v2.9.1-rrule.13')
+
     def test_provenance_entrypoint_string_accepted(self):
         self.bundle.provenance['image']['entrypoint'] = '/' + p.TARGET
         self.bundle.refresh()
@@ -195,7 +200,7 @@ class PrepareTests(unittest.TestCase):
 
     def test_bad_tags_and_sha_fail_before_gh(self):
         with mock.patch.object(p, 'gh_api') as gh:
-            for tag in ('v2.8.0-rrule.5;rm', 'latest', 'v2.8.0-rrule.'):
+            for tag in ('v2.8.0-rrule.5;rm', 'latest', 'v2.8.0-rrule.', 'v3.0.0-rrule.1', 'v2.9-rrule.1'):
                 with self.subTest(tag=tag), self.assertRaises(p.UsageError):
                     p.prepare(self.temp.name, tag, 'a' * 64)
             with self.assertRaises(p.UsageError):
