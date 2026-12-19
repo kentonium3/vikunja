@@ -712,6 +712,9 @@ var upstreamLaterMigrations = []struct {
 	{"20261206170618", []string{"task_references"}},                         // new table for external links
 	{"20261211102651", []string{"teams"}},                                   // index teams.external_id
 	{"20261215120000", []string{"team_projects", "user_invite_link_teams"}}, // delete shares of deleted teams
+	{"20261217124825", []string{"totp"}},                                    // one authenticator per user
+	{"20261217124826", []string{"webhooks"}},                                // disable webhooks whose owners lost access
+	{"20261217124827", []string{"users"}},                                   // trim display names to 250 characters
 }
 
 func upstreamAfterFixture(t *testing.T, _ preState) []string {
