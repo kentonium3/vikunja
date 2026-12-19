@@ -330,10 +330,9 @@ func convertTrelloDataToVikunja(organizationName string, trelloData []*trello.Bo
 		}
 
 		// Background
-		// We're pretty much abusing the backgroundinformation field here - not sure if this is really better than adding a new property to the project
 		if board.Prefs.BackgroundImage != "" {
 			log.Debugf("[Trello Migration] Downloading background %s for board %s", board.Prefs.BackgroundImage, board.ID)
-			buf, err := migration.DownloadFile(board.Prefs.BackgroundImage)
+			err := spool.DownloadBackground(utils.NewSSRFSafeHTTPClient(), board.Prefs.BackgroundImage, project)
 			switch {
 			case files.IsErrFileIsTooLarge(err):
 				log.Warningf("[Trello Migration] Background of board %s is too large, skipping it", board.ID)
@@ -341,7 +340,6 @@ func convertTrelloDataToVikunja(organizationName string, trelloData []*trello.Bo
 				return nil, err
 			default:
 				log.Debugf("[Trello Migration] Downloaded background %s for board %s", board.Prefs.BackgroundImage, board.ID)
-				project.BackgroundInformation = buf
 			}
 		} else {
 			log.Debugf("[Trello Migration] Board %s does not have a background image, not copying...", board.ID)
@@ -547,7 +545,7 @@ func (m *Migration) Migrate(u *user.User) (err error) {
 
 	log.Debugf("[Trello Migration] Got all trello data for user %d", u.ID)
 
-	spool, err := migration.NewSpooledFiles()
+	spool, err := migration.NewSpooledFiles(u)
 	if err != nil {
 		return err
 	}

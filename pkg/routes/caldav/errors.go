@@ -73,7 +73,7 @@ func failedPrecondition(err error) (xml.Name, bool) {
 		errors.Is(err, caldavpkg.ErrUnsupportedRecurrenceSet),
 		errors.As(err, &validation),
 		errors.As(err, &empty),
-		errors.Is(err, richtext.ErrTooManyTableCells):
+		errors.Is(err, richtext.ErrTooManyTableCells), errors.Is(err, richtext.ErrMarkdownTooLarge), errors.Is(err, richtext.ErrInvalidMarkdown):
 		return calDAVName("valid-calendar-object-resource"), true
 	case errors.Is(err, caldavpkg.ErrInvalidSyncToken):
 		return davName("valid-sync-token"), true

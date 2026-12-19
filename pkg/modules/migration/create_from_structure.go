@@ -284,12 +284,47 @@ func createProject(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, 
 	return
 }
 
+func createProjectBackground(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, user *user.User, provider FileProvider, createdFiles *[]int64) error {
+	if provider == nil {
+		return nil
+	}
+
+	backgroundFile, _, err := provider.OpenBackground(project)
+	if err != nil {
+		return err
+	}
+	if backgroundFile == nil {
+		return nil
+	}
+
+	log.Debugf("[creating structure] Creating a background file for project %d", project.ID)
+
+	bg, prepErr := handler.PrepareBackground(context.Background(), backgroundFile, "")
+	closeErr := backgroundFile.Close()
+	if prepErr != nil {
+		log.Warningf("[creating structure] Could not prepare the background for project %d, skipping it: %v", project.ID, prepErr)
+		return closeErr
+	}
+
+	if err = handler.SaveBackground(s, user, &project.Project, bg); err != nil {
+		return err
+	}
+	*createdFiles = append(*createdFiles, project.Project.BackgroundFileID)
+	if counter, ok := provider.(backgroundFileStorageCounter); ok {
+		if err = counter.CountBackgroundFile(bg.Size()); err != nil {
+			return err
+		}
+	}
+	log.Debugf("[creating structure] Created a background file for project %d", project.ID)
+
+	return closeErr
+}
+
 func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTasksAndBuckets, archivedProjects *[]int64, labels map[string]*models.Label, user *user.User, provider FileProvider, createdFiles *[]int64, imported *importedTasks) (err error) {
 	// The tasks and bucket slices are going to be reset during the creation of the project, so we rescue it here
 	// to be able to still loop over them aftere the project was created.
 	tasks := project.Tasks
 	originalBuckets := project.Buckets
-	originalBackgroundInformation := project.BackgroundInformation
 	needsDefaultBucket := false
 	oldViews := project.Views
 
@@ -317,47 +352,8 @@ func createProjectWithEverything(s *xorm.Session, project *models.ProjectWithTas
 
 	log.Debugf("[creating structure] Created project %d", project.ID)
 
-	bf, is := originalBackgroundInformation.(*bytes.Buffer)
-	if is {
-
-		backgroundFile := bytes.NewReader(bf.Bytes())
-
-		log.Debugf("[creating structure] Creating a background file for project %d", project.ID)
-
-		_, err = saveBackground(s, user, &project.Project, backgroundFile)
-		if err != nil {
-			log.Errorf("[creating structure] Could not create background for project %d, error was %v", project.ID, err)
-		} else {
-			*createdFiles = append(*createdFiles, project.Project.BackgroundFileID)
-		}
-
-		log.Debugf("[creating structure] Created a background file for project %d", project.ID)
-	} else if provider != nil {
-		backgroundFile, _, perr := provider.OpenBackground(project)
-		if perr != nil {
-			return perr
-		}
-		if backgroundFile != nil {
-			log.Debugf("[creating structure] Creating a background file for project %d", project.ID)
-
-			var storedSize int64
-			storedSize, err = saveBackground(s, user, &project.Project, backgroundFile)
-			closeErr := backgroundFile.Close()
-			if err != nil {
-				return err
-			}
-			*createdFiles = append(*createdFiles, project.Project.BackgroundFileID)
-			if counter, ok := provider.(backgroundFileStorageCounter); ok {
-				if err = counter.CountBackgroundFile(storedSize); err != nil {
-					return err
-				}
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-
-			log.Debugf("[creating structure] Created a background file for project %d", project.ID)
-		}
+	if err = createProjectBackground(s, project, user, provider, createdFiles); err != nil {
+		return err
 	}
 
 	// Create all buckets
@@ -862,15 +858,4 @@ func remapAssignees(assignees []*user.User, importer *user.User) []*user.User {
 		}
 	}
 	return nil
-}
-
-func saveBackground(s *xorm.Session, u *user.User, project *models.Project, src io.ReadSeeker) (storedSize int64, err error) {
-	bg, err := handler.PrepareBackground(context.Background(), src, "")
-	if err != nil {
-		return 0, err
-	}
-	if err := handler.SaveBackground(s, u, project, bg); err != nil {
-		return 0, err
-	}
-	return bg.Size(), nil
 }

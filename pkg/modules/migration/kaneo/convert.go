@@ -38,7 +38,6 @@ var relationKinds = map[string]models.RelationKind{"subtask": models.RelationKin
 type converter struct {
 	client   *client
 	spool    *migration.SpooledFiles
-	storage  int64
 	projects []*models.ProjectWithTasksAndBuckets
 	tasks    map[string]*models.TaskWithComments
 	items    int64
@@ -51,11 +50,11 @@ func (c *converter) count(n int) error {
 	return migration.CheckItemCount(c.items)
 }
 
-func convert(workspaces []workspace, kc *client, spool *migration.SpooledFiles, storage int64, loc *time.Location) ([]*models.ProjectWithTasksAndBuckets, error) {
+func convert(workspaces []workspace, kc *client, spool *migration.SpooledFiles, loc *time.Location) ([]*models.ProjectWithTasksAndBuckets, error) {
 	if loc == nil {
 		loc = time.UTC
 	}
-	c := converter{client: kc, spool: spool, storage: storage, loc: loc, tasks: map[string]*models.TaskWithComments{}}
+	c := converter{client: kc, spool: spool, loc: loc, tasks: map[string]*models.TaskWithComments{}}
 	for _, ws := range workspaces {
 		parent, err := c.newProject(ws.Name, ws.Description)
 		if err != nil {

@@ -147,6 +147,59 @@ describe('TaskDetailView draft', () => {
 		expect(wrapper.findComponent(EditLabels).props('modelValue')).toEqual([{id: 1, title: 'First'}, {id: 2, title: 'Second'}])
 	})
 
+	it('shows the next monthly occurrence and restores the schedule and checklist on Undo', async () => {
+		// Fork: the schedule is an RRULE and Undo sends the server's completion record, which carries
+		// the dates and the checklist (upstream sends a client snapshot of them).
+		const previous = serverTask(1, {
+			repeat: {freq: 'monthly', interval: 1},
+			description: '<li data-checked="true">Milk</li>',
+		})
+		const record = {task_id: 1, restore: {due_date: previous.due_date, description: previous.description}}
+		const next = {
+			...previous,
+			due_date: '2024-02-01T10:00:00Z',
+			description: '<li data-checked="false">Milk</li>',
+			completion_undo: record,
+		}
+		sdk.tasksRead.mockResolvedValue({data: previous})
+		sdk.patchTasksRead.mockResolvedValueOnce({data: next}).mockResolvedValueOnce({data: previous})
+		const wrapper = await mountDetail()
+
+		await wrapper.get('.button--mark-done').trigger('click')
+		await flushPromises()
+		expect(dueDatePicker(wrapper).props('modelValue')).toEqual(new Date(next.due_date))
+
+		message.success.mock.lastCall![1][0].callback()
+		await flushPromises()
+		expect(dueDatePicker(wrapper).props('modelValue')).toEqual(new Date(previous.due_date))
+		expect(sdk.patchTasksRead.mock.lastCall![0].body).toEqual([{
+			op: 'add',
+			path: '/completion_restore',
+			value: record,
+		}])
+	})
+
+	it('undoes a non-recurring completion on the original task after navigating away', async () => {
+		sdk.patchTasksRead.mockResolvedValueOnce({data: serverTask(1, {done: true})})
+		const wrapper = await mountDetail()
+		await wrapper.get('.button--mark-done').trigger('click')
+		await flushPromises()
+		const undo = message.success.mock.lastCall![1][0]
+		await wrapper.setProps({taskId: 2})
+		await flushPromises()
+
+		undo.callback()
+		await flushPromises()
+		expect(sdk.patchTasksRead.mock.lastCall![0]).toMatchObject({
+			path: {task: 1},
+			body: [{
+				op: 'add',
+				path: '/done',
+				value: false,
+			}],
+		})
+	})
+
 	it('reseeds the draft when the task id changes', async () => {
 		const wrapper = await mountDetail()
 		dueDatePicker(wrapper).vm.$emit('update:modelValue', new Date('2024-02-02T10:00:00Z'))

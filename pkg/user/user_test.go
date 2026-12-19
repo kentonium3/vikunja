@@ -511,7 +511,7 @@ func TestCheckUserCredentials(t *testing.T) {
 		s2 := db.NewSession()
 		defer s2.Close()
 		_, err := CheckUserCredentials(context.Background(), s2, &Login{Username: "user1", Password: "wrong"})
-		require.True(t, IsErrWrongUsernameOrPassword(err))
+		require.True(t, IsErrAccountLocked(err))
 
 		_, exists, err := keyvalue.Get(key)
 		require.NoError(t, err)
@@ -561,6 +561,8 @@ func TestCheckUserCredentials(t *testing.T) {
 		_, err := CheckUserCredentials(context.Background(), s, &Login{Username: "user17", Password: "12345678"})
 		require.Error(t, err)
 		assert.True(t, IsErrAccountDisabled(err))
+		_, err = CheckUserCredentials(context.Background(), s, &Login{Username: "user17", Password: "wrong"})
+		require.True(t, IsErrAccountDisabled(err))
 	})
 	t.Run("locked user", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
@@ -1401,4 +1403,83 @@ func TestStatusWritesKeepConcurrentDisable(t *testing.T) {
 
 		assert.Equal(t, StatusDisabled, statusOf(t, 1))
 	})
+}
+
+func TestCredentialChangesRevokeTokens(t *testing.T) {
+	for _, mode := range []string{"password", "reset", "email", "confirm", "update", "registration"} {
+		t.Run(mode, func(t *testing.T) {
+			db.LoadAndAssertFixtures(t)
+			s := db.NewSession()
+			defer s.Close()
+			u := &User{ID: 1, PendingEmail: "pending@example.com"}
+			if mode == "registration" {
+				u.ID = 5
+				u.PendingEmail = ""
+			}
+			_, err := s.ID(u.ID).Cols("pending_email").Update(u)
+			require.NoError(t, err)
+			confirm, err := generateToken(s, u, TokenEmailConfirm)
+			require.NoError(t, err)
+			reset, err := generateToken(s, u, TokenPasswordReset)
+			require.NoError(t, err)
+			switch mode {
+			case "password", "registration":
+				err = UpdateUserPassword(s, u, "new-password")
+			case "reset":
+				_, err = ResetPassword(s, &PasswordReset{Token: reset.ClearTextToken, NewPassword: "new-password"})
+			case "email":
+				defer config.MailerEnabled.Set(config.MailerEnabled.GetBool())
+				config.MailerEnabled.Set(false)
+				err = UpdateEmail(s, &EmailUpdate{User: u, NewEmail: "direct@example.com"})
+			case "confirm":
+				err = ConfirmEmail(s, &EmailConfirm{Token: confirm.ClearTextToken})
+			case "update":
+				_, err = UpdateUser(s, &User{ID: u.ID, Email: "updated@example.com"}, false)
+			}
+			require.NoError(t, err)
+			remaining, err := getToken(s, reset.ClearTextToken, TokenPasswordReset)
+			require.NoError(t, err)
+			require.Nil(t, remaining)
+			if mode == "email" {
+				return
+			}
+			remaining, err = getToken(s, confirm.ClearTextToken, TokenEmailConfirm)
+			require.NoError(t, err)
+			if mode == "registration" {
+				require.NotNil(t, remaining)
+				return
+			}
+			require.Nil(t, remaining)
+			updated, err := GetUserByID(s, u.ID)
+			require.NoError(t, err)
+			require.Empty(t, updated.PendingEmail)
+		})
+	}
+}
+
+func TestLocalPasswordDisabled(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+	defer config.AuthLocalEnabled.Set(config.AuthLocalEnabled.GetBool())
+	config.AuthLocalEnabled.Set(false)
+	_, err := CheckUserCredentials(context.Background(), s, &Login{Username: "user1", Password: "12345678"})
+	require.True(t, IsErrWrongUsernameOrPassword(err))
+}
+
+func TestFuzzyEmailDiscovery(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+	for query, want := range map[string]int{"@example.com": 0, "user1@example.com": 0, "user7@example.com": 1, "user2,user2@example.com": 1} {
+		users, err := ListUsers(s, query, &User{ID: 1}, &ProjectUserOpts{MatchFuzzily: true})
+		require.NoError(t, err)
+		if query == "user2,user2@example.com" {
+			require.NotEmpty(t, users)
+			require.Equal(t, int64(2), users[0].ID)
+			require.Empty(t, users[0].Email)
+			continue
+		}
+		require.Len(t, users, want, query)
+	}
 }

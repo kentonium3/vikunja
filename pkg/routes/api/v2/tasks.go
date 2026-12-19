@@ -362,10 +362,7 @@ func tasksCreate(ctx context.Context, in *struct {
 	obj, sel := taskWrite(task, in.Body.InitialDueTime)
 	task.ProjectID = in.Project // URL wins over body
 	applyRuleText(task, in.Body.RepeatsRRule)
-	if err := convertToHTML(ctx, projectMentionScope(a, in.Project), &task.Description); err != nil {
-		return nil, translateDomainError(err)
-	}
-	if err := handler.DoCreate(ctx, obj, a); err != nil {
+	if err := handler.DoCreate(ctx, withMarkdown(ctx, obj, projectMentionScope(a, in.Project), &task.Description), a); err != nil {
 		return nil, translateDomainError(err)
 	}
 	if err := addPositionsToTasks(task); err != nil {
@@ -399,10 +396,7 @@ func tasksUpdate(ctx context.Context, in *struct {
 	if rec := in.Body.CompletionRestore; rec != nil {
 		obj = &completionRestoreTask{Task: task, record: rec}
 	}
-	if err := convertToHTML(ctx, taskMentionScope(a, in.ID), &task.Description); err != nil {
-		return nil, translateDomainError(err)
-	}
-	if err := handler.DoUpdate(ctx, obj, a); err != nil {
+	if err := handler.DoUpdate(ctx, withMarkdown(ctx, obj, taskMentionScope(a, in.ID), &task.Description), a); err != nil {
 		return nil, translateDomainError(err)
 	}
 	convertTasksToMarkdown(ctx, task)

@@ -140,7 +140,7 @@
 						<Icon icon="align-left" />
 					</span>
 					<span
-						v-if="taskIsRepeating"
+						v-if="isRecurringTask(task)"
 						v-tooltip="repeatTooltip"
 						class="project-task-icon"
 					>
@@ -211,9 +211,8 @@
 
 <script setup lang="ts">
 import {ref, watch, onMounted, computed} from 'vue'
-import {useI18n} from 'vue-i18n'
 
-import {getHexColor} from '@/helpers/task'
+import {getHexColor, isRecurringTask} from '@/helpers/task'
 import type {Task as ITask} from '@/client/generated'
 
 import PriorityLabel from '@/components/tasks/partials/PriorityLabel.vue'
@@ -232,18 +231,18 @@ import Popup from '@/components/misc/Popup.vue'
 
 
 import {formatDisplayDate, formatISO, formatDateLong} from '@/helpers/time/formatDate'
-import {success} from '@/message'
 
 import {useProjects} from '@/composables/useProjects'
 import {useCurrentProject} from '@/composables/useCurrentProject'
-import {useUpdateTaskMutation, useFavoriteTaskMutation} from '@/client/queries/taskMutations'
-import {useCompletionUndo} from '@/client/queries/taskCompletionUndo'
+import {useFavoriteTaskMutation, useUpdateTaskMutation} from '@/client/queries/taskMutations'
 import AssigneeList from '@/components/tasks/partials/AssigneeList.vue'
 import {useIntervalFn} from '@vueuse/core'
-import {playPopSound} from '@/helpers/playPop'
+import {notifyTaskCompletion} from '@/components/tasks/notifyTaskCompletion'
+import {useTaskCompletion} from '@/composables/useTaskCompletion'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
+import {useI18n} from 'vue-i18n'
 import {useGlobalNow} from '@/composables/useGlobalNow'
-import {dueDateOf, isRepeating, recurrenceZone} from '@/helpers/rrule'
+import {dueDateOf, recurrenceZone} from '@/helpers/rrule'
 import {describeRepeatRule} from '@/helpers/rruleDescribe'
 import {useAuthStore} from '@/stores/auth'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
@@ -276,7 +275,6 @@ const authStore = useAuthStore()
 
 const task = computed(() => props.theTask)
 
-const taskIsRepeating = computed(() => isRepeating(task.value.repeat))
 const repeatTooltip = computed(() => describeRepeatRule(task.value.repeat, {
 	t: (key, params, plural) => plural === undefined ? t(key, params ?? {}) : t(key, params ?? {}, plural),
 	locale: locale.value,
@@ -286,9 +284,9 @@ const repeatTooltip = computed(() => describeRepeatRule(task.value.repeat, {
 }))
 
 const projectList = useProjects()
-const updateTask = useUpdateTaskMutation(true)
+const {setDone, isPending} = useTaskCompletion(useUpdateTaskMutation(true))
 const favoriteTask = useFavoriteTaskMutation()
-const isLoading = useDelayedLoading(() => updateTask.isPending.value || favoriteTask.isPending.value)
+const isLoading = useDelayedLoading(() => isPending.value || favoriteTask.isPending.value)
 
 const project = computed(() => projectList.projects[task.value.project_id ?? 0])
 const projectColor = computed(() => project.value?.hex_color ?? '')
@@ -330,48 +328,13 @@ const isOverdue = computed(() => (
 	new Date(task.value.due_date ?? 0).getTime() <= now.value.getTime()
 ))
 
-const completionUndo = useCompletionUndo()
-
-async function markAsDone(checked: boolean, undoing = false) {
-	// Fire the request immediately and with the intended done value snapshotted, so a re-render or
-	// teardown during the animation delay can neither drop the save nor make it send a stale state.
-	const source = {...task.value}
-	const updatePromise = updateTask.mutateAsync({...source, id: source.id!, done: checked}).catch(() => undefined)
-
-	const finish = async () => {
-		const newTask = await updatePromise
-		if (!newTask) return
-
-		updateDueDate()
-
-		if (undoing) {
-			return
-		}
-
-		if (checked) {
-			playPopSound()
-		}
-		emit('taskUpdated', newTask)
-
-		let message = t('task.doneSuccess')
-		if (!task.value.done && !taskIsRepeating.value) {
-			message = t('task.undoneSuccess')
-		}
-
-		// A recurring completion is undone with the server's own record in one write; any other
-		// completion is undone by the opposite check.
-		success({message}, [{
-			title: t('task.undo'),
-			callback: completionUndo.callbackFor(newTask, {enabled: () => !updateTask.isPending.value})
-				?? (() => markAsDone(!checked, true)),
-		}])
-	}
-
-	if (checked) {
-		setTimeout(finish, 300) // Delay only the follow-up to show the animation when marking a task as done
-	} else {
-		await finish() // Don't delay it when un-marking it as it doesn't have an animation the other way around
-	}
+async function markAsDone(done: boolean) {
+	// Start the save immediately and let the checkbox animation finish before refreshing the list.
+	const [result] = await Promise.all([
+		setDone(task.value, done),
+		done && new Promise(resolve => setTimeout(resolve, 300)),
+	])
+	if (result) notifyTaskCompletion(result, updated => emit('taskUpdated', updated))
 }
 
 async function toggleFavorite() {

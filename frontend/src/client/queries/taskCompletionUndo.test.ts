@@ -7,7 +7,8 @@ import {splitWriteOutcome, updateTaskMutationOptions, writeOutcomeOf} from './ta
 import {mount, flushPromises} from '@vue/test-utils'
 import {defineComponent} from 'vue'
 import {VueQueryPlugin} from '@tanstack/vue-query'
-import {restoreCompletionMutationOptions, useCompletionUndo} from './taskCompletionUndo'
+import {restoreCompletionMutationOptions} from './taskCompletionUndo'
+import {useTaskCompletion} from '@/composables/useTaskCompletion'
 import type {Task, TaskCompletionRecord} from '@/client/generated'
 
 const sdk = vi.hoisted(() => ({patchTasksRead: vi.fn()}))
@@ -94,26 +95,40 @@ describe('completion undo', () => {
 		expect(board?.buckets.find(bucket => bucket.id === 3)?.tasks.map(task => task.id)).toEqual([5])
 	})
 
-	// Risk: after a refused Undo the view keeps its stale draft; it must get the refetched task.
-	it('hands the refetched task, not a stale cache entry, to the view after a refusal', async () => {
+	// Risk: upstream's shared completion (lists, Kanban, relations, detail) undoes a recurring task from a
+	// client snapshot, which restores the dates but not the RRULE COUNT. It must send the server's record once.
+	it('undoes a recurring completion from any entry point with the server record in one write', async () => {
 		const client = new QueryClient()
-		const shown: Task[] = []
-		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 5, completion_undo: record}})
-		const saved = await client.getMutationCache().build(client, updateTaskMutationOptions()).execute({id: 5})
-		let undo: (() => Promise<void>) | undefined
+		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 5, done: false, completion_undo: record}})
+		let completion: ReturnType<typeof useTaskCompletion> | undefined
 		mount(defineComponent({setup() {
-			undo = useCompletionUndo().callbackFor(saved, {
-				onRestored: task => { shown.push(task) },
-				refetch: async () => ({id: 5, due_date: '2026-01-06T12:00:00Z'}),
-			})
+			completion = useTaskCompletion()
 			return () => null
 		}}), {global: {plugins: [[VueQueryPlugin, {queryClient: client}]]}})
-		// An inactive, stale entry for the same task (a task-link preview) must not be used.
-		client.setQueryData(taskKeys.detail(5, ['reactions']), {id: 5, due_date: '2026-01-05T12:00:00Z'})
-		sdk.patchTasksRead.mockRejectedValueOnce(new Error('conflict'))
-		await undo!()
+		const result = await completion!.setDone({id: 5, done: false}, true)
+		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 5, done: false}})
+		await result!.undo()
 		await flushPromises()
 
-		expect(shown).toEqual([{id: 5, due_date: '2026-01-06T12:00:00Z'}])
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
+		expect(sdk.patchTasksRead.mock.calls[1]![0].body).toEqual([{op: 'add', path: '/completion_restore', value: record}])
+	})
+
+	it('undoes a completion without a record by the opposite check', async () => {
+		const client = new QueryClient()
+		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 6, done: true}})
+		let completion: ReturnType<typeof useTaskCompletion> | undefined
+		mount(defineComponent({setup() {
+			completion = useTaskCompletion()
+			return () => null
+		}}), {global: {plugins: [[VueQueryPlugin, {queryClient: client}]]}})
+		const result = await completion!.setDone({id: 6, done: false}, true)
+		sdk.patchTasksRead.mockResolvedValueOnce({data: {id: 6, done: false}})
+		await result!.undo()
+		await flushPromises()
+
+		const body = sdk.patchTasksRead.mock.calls[1]![0].body as {path: string, value: unknown}[]
+		expect(body.find(op => op.path === '/done')?.value).toBe(false)
+		expect(body.some(op => op.path === '/completion_restore')).toBe(false)
 	})
 })

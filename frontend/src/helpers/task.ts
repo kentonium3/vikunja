@@ -1,6 +1,6 @@
 import type {Bucket, ProjectView, Task, TaskReminder, User} from '@/client/generated'
 import type {TaskInput} from '@/client/queries/taskMutations'
-import {repeatFromSettings} from '@/helpers/rrule'
+import {isRepeating, repeatFromSettings} from '@/helpers/rrule'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
 import {getDateWithTime} from '@/helpers/time/getDateWithTime'
 import {parseDateOrNull} from '@/helpers/parseDateOrNull'
@@ -58,6 +58,11 @@ export function parseTaskRef(ref: string): {project: string, index: number} | nu
 export function getHexColor(color?: string): string | undefined {
 	if (!color || color === '#') return undefined
 	return color.startsWith('#') ? color : `#${color}`
+}
+
+// The fork keeps the schedule in the RRULE repeat field, so recurrence is read from it (upstream reads repeat_after).
+export function isRecurringTask(task: Pick<Task, 'repeat'>): boolean {
+	return isRepeating(task.repeat)
 }
 
 export function mergeTask(task: TaskInput, updated: Task): Task {

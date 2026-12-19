@@ -31,8 +31,6 @@ import (
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/utils"
-
-	"github.com/c2h5oh/datasize"
 )
 
 const (
@@ -55,11 +53,7 @@ var MaxResponseBytes int64 = 64 << 20
 
 // Anything above files.maxsize would be skipped on import anyway.
 func MaxDownloadSize() int64 {
-	return int64(config.GetMaxFileSizeInMBytes()) * int64(datasize.MB) //nolint:gosec // config value is small
-}
-
-func DownloadFile(url string) (*bytes.Buffer, error) {
-	return DownloadFileWithHeadersLimited(utils.NewSSRFSafeHTTPClient(), url, nil, MaxDownloadSize())
+	return config.MaxFileReadSize()
 }
 
 // Pass a client with a redirect policy when the headers carry credentials: go replays them across hosts.
