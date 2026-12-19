@@ -88,10 +88,13 @@ export function useOccurrencePreview(source: MaybeRefOrGetter<OccurrencePreviewS
 		? query.data.value ?? null
 		: null)
 
+	// Drops answers about a state the task has left (after a save). The request for the state it shows now
+	// may already be in flight, because the detail view follows server fields during the save; it keeps running.
 	function cancel() {
 		const taskId = toValue(source)?.taskId
 		if (!taskId) return Promise.resolve()
-		return queryClient.cancelQueries({queryKey: occurrenceKeys.task(taskId)})
+		const current = hashKey(occurrenceKeys.preview(input.value))
+		return queryClient.cancelQueries({queryKey: occurrenceKeys.task(taskId), predicate: q => q.queryHash !== current})
 	}
 
 	return {

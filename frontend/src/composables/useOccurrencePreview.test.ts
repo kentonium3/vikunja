@@ -402,13 +402,28 @@ describe('useOccurrencePreview', () => {
 		wrapper.unmount()
 	})
 
-	it('cancels the task\'s in-flight preview on request', async () => {
+	it('cancels the task\'s in-flight preview for a state it has left', async () => {
+		const input = ref(source())
+		const {wrapper, preview} = mountPreview(input)
+		await settle()
+
+		input.value = source({repeat: {freq: 'weekly'}})
+		await nextTick()
+		await preview.cancel()
+
+		expect(requests[0].signal.aborted).toBe(true)
+		wrapper.unmount()
+	})
+
+	// Risk (v2.9.1 sync): the detail view follows server fields while a save runs, so the request for the saved
+	// state can start before the save's cancel; aborting it left the preview empty for good.
+	it('keeps the in-flight preview of the state it shows now', async () => {
 		const {wrapper, preview} = mountPreview(ref(source()))
 		await settle()
 
 		await preview.cancel()
 
-		expect(requests[0].signal.aborted).toBe(true)
+		expect(requests[0].signal.aborted).toBe(false)
 		wrapper.unmount()
 	})
 })
