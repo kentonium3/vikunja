@@ -366,7 +366,7 @@ async function removeTaskRelation() {
 }
 
 async function markAsDone(task: ITask, done: boolean) {
-	const result = await setDone(task, done, {related: true})
+	const result = await setDone(task, done)
 	if (result) notifyTaskCompletion(result)
 }
 

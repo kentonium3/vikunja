@@ -1,10 +1,9 @@
-import {useQueryClient} from '@tanstack/vue-query'
-import {klona} from 'klona/lite'
+import {computed} from 'vue'
+import {useMutation} from '@tanstack/vue-query'
 import type {Task} from '@/client/generated'
-import {useUpdateTaskMutation} from '@/client/queries/taskMutations'
-import {taskQuery} from '@/client/queries/tasks'
+import {restoreCompletionMutationOptions} from '@/client/queries/taskCompletionUndo'
+import {useUpdateTaskMutation, writeOutcomeOf} from '@/client/queries/taskMutations'
 import {captureClientRequestContext, isClientRequestContextCurrent} from '@/client/requestContext'
-import {isRecurringTask} from '@/helpers/task'
 
 export type TaskCompletion = {
 	updated: Task
@@ -12,31 +11,38 @@ export type TaskCompletion = {
 	undo: () => Promise<Task | undefined>
 }
 
+// Upstream's shared completion and undo (go-vikunja/vikunja f7a41e5cb, 9b56f7c96, ec083eac0, 70589a4cb).
+// Fork change: a recurring completion is undone with the server's completion record
+// (completion_restore) in one write, not with a client snapshot of the dates. The record carries
+// the dates, reminders, description and the exact RRULE with its COUNT, so the schedule comes back
+// whole on every entry point, nested relations included.
+// Risk guarded: a client snapshot restores the dates but not the COUNT, or a second write races the first.
 export function useTaskCompletion(update = useUpdateTaskMutation()) {
-	const client = useQueryClient()
+	const restore = useMutation(restoreCompletionMutationOptions())
 	const pending = new Set<number>()
 
-	async function setDone(task: Task, done: boolean, {related = false} = {}): Promise<TaskCompletion | undefined> {
+	async function setDone(task: Task, done: boolean): Promise<TaskCompletion | undefined> {
 		const {id} = task
 		if (!id || pending.has(id)) return
 		const context = captureClientRequestContext()
 		pending.add(id)
 		try {
-			const recurring = done && isRecurringTask(task)
-			// Nested relations omit reminders.
-			const previous = recurring && related ? await client.fetchQuery(taskQuery(id)) : task
-			if (!isClientRequestContextCurrent(context)) return
-
-			const {start_date, end_date, due_date, reminders, description} = previous
-			const restore: Task = recurring ? klona({start_date, end_date, due_date, reminders}) : {}
 			const updated = await update.mutateAsync({id, done})
-			if (recurring && updated.description !== description) restore.description = description
+			// Present only when this write completed a recurring task; any other change is undone by the opposite check.
+			const record = writeOutcomeOf(updated).completionUndo
 
+			// Fork: a successful Undo is spent (a second restore would be refused); a failed one may be retried.
+			let used = false
 			const undo = async () => {
-				if (!isClientRequestContextCurrent(context) || pending.has(id)) return
+				if (used || !isClientRequestContextCurrent(context) || pending.has(id)) return
+				used = true
 				pending.add(id)
-				return update.mutateAsync({id, done: !done, ...restore})
-					.catch(() => undefined)
+				const write = record ? restore.mutateAsync(record) : update.mutateAsync({id, done: !done})
+				return write
+					.catch(() => {
+						used = false
+						return undefined
+					})
 					.finally(() => pending.delete(id))
 			}
 			return {updated, done, undo}
@@ -47,5 +53,7 @@ export function useTaskCompletion(update = useUpdateTaskMutation()) {
 		}
 	}
 
-	return {setDone, isPending: update.isPending}
+	// Fork: a restore in flight counts as pending, so no other save of the task can overwrite the restored schedule.
+	const isPending = computed(() => update.isPending.value || restore.isPending.value)
+	return {setDone, isPending}
 }

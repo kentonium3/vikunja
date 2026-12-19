@@ -50,6 +50,17 @@ describe('error', () => {
 })
 
 describe('getErrorText', () => {
+	// Risk: a refused repeat rule shows only the generic invalid-data text, so the user cannot fix it.
+	it('shows the rule refusal sentence for code 2002, and only for rule refusals', () => {
+		const detail = 'Invalid RRULE: BYEASTER is not part of RFC 5545; remove it'
+		const rule = getErrorText(new ApiError({status: 400, title: 'Bad Request', code: 2002, detail}))
+		expect(rule).toContain(detail)
+		expect(rule).not.toBe(detail)
+
+		const other = getErrorText(new ApiError({status: 400, title: 'Bad Request', code: 2002, detail: 'title is too long'}))
+		expect(other).not.toContain('title is too long')
+	})
+
 	it.each([null, undefined])('handles an empty rejection reason (%s)', reason => {
 		expect(getErrorText(reason)).toBe('')
 	})

@@ -19,7 +19,9 @@ package webtests
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"code.vikunja.io/api/pkg/db"
 	"code.vikunja.io/api/pkg/models"
@@ -164,4 +166,38 @@ func TestTaskBucketV2(t *testing.T) {
 		rec := humaRequest(t, e, http.MethodPut, fmt.Sprintf(path, 1), `{"task_id":1}`, token, "")
 		require.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
 	})
+}
+
+// TestTaskBucketRecurringChecklist guards the risk that moving a recurring task into the done
+// bucket returns a reset checklist that is never persisted: the fresh read must show advanced
+// dates and an unchecked checklist together.
+func TestTaskBucketRecurringChecklist(t *testing.T) {
+	e, err := setupTestEnv()
+	require.NoError(t, err)
+	token := humaTokenFor(t, &testuser1)
+
+	const checked = `<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>Item</p></div></li></ul>`
+	due := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	s := db.NewSession()
+	_, err = s.ID(1).Cols("repeats", "due_date", "description").Update(&models.Task{
+		Repeats: "FREQ=DAILY;INTERVAL=1", DueDate: due, Description: checked,
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+	s.Close()
+
+	rec := humaRequest(t, e, http.MethodPut, "/api/v2/projects/1/views/4/buckets/3/tasks", `{"task_id":1}`, token, "")
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+
+	s = db.NewSession()
+	defer s.Close()
+	fresh := &models.Task{}
+	has, err := s.ID(1).Get(fresh)
+	require.NoError(t, err)
+	require.True(t, has)
+	assert.True(t, fresh.DueDate.After(due), "due date should advance")
+	assert.Contains(t, fresh.Description, `data-checked="false"`)
+	if strings.Contains(fresh.Description, `data-checked="true"`) || strings.Contains(fresh.Description, `checked="checked"`) {
+		t.Errorf("stored description still has checked items: %s", fresh.Description)
+	}
 }
