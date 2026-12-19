@@ -17,6 +17,10 @@ export function getErrorText(reason: unknown): string {
 		if (typeof data.message === 'string' && [4016, 4017, 4018, 4019, 4024].includes(code)) {
 			message += '\n' + data.message
 		}
+		// A refused repeat rule says which part is wrong and how to fix it (v2 detail).
+		if (code === 2002 && typeof data.detail === 'string' && data.detail.startsWith('Invalid RRULE: ')) {
+			message += '\n' + data.detail
+		}
 		if (path !== message) return message
 	}
 

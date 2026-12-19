@@ -141,6 +141,7 @@
 					</span>
 					<span
 						v-if="isRecurringTask(task)"
+						v-tooltip="repeatTooltip"
 						class="project-task-icon"
 					>
 						<Icon icon="history" />
@@ -239,7 +240,11 @@ import {useIntervalFn} from '@vueuse/core'
 import {notifyTaskCompletion} from '@/components/tasks/notifyTaskCompletion'
 import {useTaskCompletion} from '@/composables/useTaskCompletion'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
+import {useI18n} from 'vue-i18n'
 import {useGlobalNow} from '@/composables/useGlobalNow'
+import {dueDateOf, recurrenceZone} from '@/helpers/rrule'
+import {describeRepeatRule} from '@/helpers/rruleDescribe'
+import {useAuthStore} from '@/stores/auth'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
 import type {ListViewTaskNode} from '@/helpers/listViewTaskTree'
 import type {TaskSelection} from '@/composables/useTaskSelection'
@@ -265,7 +270,18 @@ const emit = defineEmits<{
 	'taskUpdated': [task: ITask],
 }>()
 
+const {t, locale} = useI18n({useScope: 'global'})
+const authStore = useAuthStore()
+
 const task = computed(() => props.theTask)
+
+const repeatTooltip = computed(() => describeRepeatRule(task.value.repeat, {
+	t: (key, params, plural) => plural === undefined ? t(key, params ?? {}) : t(key, params ?? {}, plural),
+	locale: locale.value,
+	weekStart: authStore.settings.week_start ?? 0,
+	zone: recurrenceZone(authStore.settings),
+	dueDate: dueDateOf(task.value),
+}))
 
 const projectList = useProjects()
 const {setDone, isPending} = useTaskCompletion(useUpdateTaskMutation(true))

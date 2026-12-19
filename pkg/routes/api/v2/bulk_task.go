@@ -57,6 +57,7 @@ func tasksBulkUpdate(ctx context.Context, in *struct {
 	bt := &in.Body
 	var description *string
 	if bt.Values != nil {
+		bt.Values.MarkV2Rule()
 		description = &bt.Values.Description
 	}
 	if err := handler.DoUpdate(ctx, withMarkdown(ctx, bt, bulkMentionScope(a, bt), description), a); err != nil {
