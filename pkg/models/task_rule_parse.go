@@ -119,8 +119,8 @@ func parseRuleText(text string) (*rrule.ROption, error) {
 
 // ruleRemainderBytes are the only bytes a recur value v1.8.3 accepted can hold ('.' and ',' for a
 // fractional-second UNTIL, which time.Parse reads). From v1.12 rrule-go also reads lower case,
-// parameters on the RRULE line and bare-CR folds; refusing every other byte keeps the frozen
-// grammar (#208).
+// parameters on the RRULE line and bare-CR folds, and from v1.15 a BEGIN/END component wrapper;
+// refusing every other byte keeps the frozen grammar (#208, #240).
 const ruleRemainderBytes = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789=;,+-."
 
 // rulePropertyName is the upper-cased name before a property line's first ';' or ':'.

@@ -128,6 +128,9 @@ func TestParseRuleText_RefusesWhatV183Refused(t *testing.T) {
 		"FREQ=DAILY;DT\u017fTART=20260301T090000Z", // v1.12.0 folded \u017f to S; v1.12.1 does not
 		"RRULE;X-A=1:FREQ=DAILY;COUNT=3",
 		"FREQ=DAILY;\r COUNT=3",
+		// Risk: rrule-go v1.15 reads a BEGIN/END component wrapper; separated by bare CRs it is one
+		// line here, so only the byte allow-list keeps it from reaching the library (#240).
+		"BEGIN:VEVENT\rRRULE:FREQ=DAILY\rEND:VEVENT",
 	} {
 		_, err := parseRuleText(text)
 		assert.Error(t, err, "v1.8.3 refused %q", text)
