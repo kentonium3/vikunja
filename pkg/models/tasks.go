@@ -2067,6 +2067,10 @@ func (t *Task) placeMovedTaskInViews(s *xorm.Session, a web.Auth, wasDone bool, 
 			t.StartDate = tb.Task.StartDate
 			t.EndDate = tb.Task.EndDate
 			t.Description = tb.Task.Description
+			// Only an advanced occurrence moved its reminders; otherwise the request's stay.
+			if !tb.Task.Done && tb.Task.isRepeating() {
+				t.Reminders = tb.Task.Reminders
+			}
 		}
 	}
 	return nil

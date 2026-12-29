@@ -823,6 +823,27 @@ func TestBulkTask_MoveIntoBucket(t *testing.T) {
 		assert.Equal(t, stored.Repeats, bt.Tasks[0].Repeats)
 	})
 
+	// Risk (fork): the final write must not put the reminders of the completed occurrence back.
+	t.Run("a repeating task chosen into the done bucket takes over the advanced reminders", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		due := time.Date(2030, time.January, 4, 9, 0, 0, 0, time.UTC)
+		markTask(t, s, 19, &Task{Repeats: "FREQ=DAILY", DueDate: due}, "repeats", "due_date")
+		_, err := s.Insert(&TaskReminder{TaskID: 19, Reminder: due.Add(-time.Hour)})
+		require.NoError(t, err)
+
+		_, err = move(s, []int64{19}, doneBucket)
+		require.NoError(t, err)
+		require.NoError(t, s.Commit())
+
+		reminders, err := getRemindersForTasks(s, []int64{19})
+		require.NoError(t, err)
+		require.Len(t, reminders, 1)
+		assert.True(t, reminders[0].Reminder.Equal(due.Add(23*time.Hour)), reminders[0].Reminder)
+	})
+
 	// Risk (fork): carrying the completion's rule back must not discard a rule the same move sets.
 	t.Run("a rule set while chosen into the done bucket is kept", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
