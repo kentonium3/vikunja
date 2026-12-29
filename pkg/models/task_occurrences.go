@@ -277,7 +277,7 @@ func nextOccurrenceStep(in nextOccurrenceInput, res nextOccurrenceResult) nextOc
 		reminders[i] = datedValue{At: rem.At.Truncate(time.Second)}
 	}
 	in.Reminders = reminders
-	if next, ok := decrementedRule(in.Rule); ok {
+	if next, ok := decrementedRule(in.Rule, res.Passed); ok {
 		in.Rule = next
 	}
 	if in.FromCompletion {

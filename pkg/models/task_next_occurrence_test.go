@@ -873,7 +873,7 @@ func TestNextOccurrenceCount(t *testing.T) {
 		wantCount int
 	}{
 		{"a skipped gap time is not counted", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=30;COUNT=3", Due: dated(at("2027-03-13 03:30 -05:00")), Now: at("2027-03-14 03:45 -04:00"), Zone: ny},
-			nextOccurrenceResult{Due: dated(at("2027-03-15 02:30 -04:00"))}, 2},
+			nextOccurrenceResult{Due: dated(at("2027-03-15 02:30 -04:00"))}, 1}, // the overdue 03-14 03:30 is used up too
 		{"COUNT ranks the existing BYSETPOS slot, not the skipped one", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=0,30;BYSETPOS=2,3;COUNT=2", Due: dated(at("2027-03-13 03:00 -05:00")), Now: at("2027-03-13 03:15 -05:00"), Zone: ny},
 			nextOccurrenceResult{Due: dated(at("2027-03-14 03:00 -04:00"))}, 1},
 		{"a skipped gap time beside an existing one (no COUNT)", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=2,3;BYMINUTE=30", Due: dated(at("2027-03-13 03:30 -05:00")), Start: dated(at("2027-03-13 02:30 -05:00")), Now: at("2027-03-13 04:00 -05:00"), Zone: ny},
@@ -1551,4 +1551,39 @@ func TestRelativeReminderTimeIgnoresTheProcessZone(t *testing.T) {
 	for _, c := range newYorkRelativeReminderCases() {
 		t.Run(c.name, func(t *testing.T) { assertRelativeReminderCase(t, c, ny) })
 	}
+}
+
+// COUNT is the occurrences left: a completion that skips overdue ones uses them up too.
+func TestCompletionCountSkipsOverdueOccurrences(t *testing.T) {
+	at := func(d, h int) time.Time { return time.Date(2027, 1, d, h, 0, 0, 0, time.UTC) }
+	orig := timeNow
+	t.Cleanup(func() { timeNow = orig })
+	complete := func(task *Task, now time.Time) *Task {
+		timeNow = func() time.Time { return now }
+		done := *task
+		done.Done = true
+		updateDone(task, &done, time.UTC)
+		return &done
+	}
+
+	task := complete(&Task{Repeats: "FREQ=DAILY;COUNT=5", DueDate: at(1, 9)}, at(3, 10))
+	assert.True(t, task.DueDate.Equal(at(4, 9)), task.DueDate)
+	assert.Equal(t, "FREQ=DAILY;COUNT=2", task.Repeats)
+	task = complete(task, at(4, 9))
+	assert.Equal(t, "FREQ=DAILY;COUNT=1", task.Repeats)
+	assert.True(t, task.DueDate.Equal(at(5, 9)), task.DueDate)
+	assert.True(t, complete(task, at(5, 9)).Done, "Jan 5 is the last of the series")
+
+	// A due date off the pattern is one occurrence itself; the last one left stays COUNT=1.
+	task = complete(&Task{Repeats: "FREQ=WEEKLY;BYDAY=FR;COUNT=2", DueDate: at(4, 9)}, at(9, 10))
+	assert.True(t, task.DueDate.Equal(at(15, 9)), task.DueDate)
+	assert.Equal(t, "FREQ=WEEKLY;COUNT=1;BYDAY=FR", task.Repeats)
+
+	task = complete(&Task{Repeats: "FREQ=HOURLY;COUNT=5", DueDate: at(1, 9)}, at(1, 11))
+	assert.True(t, task.DueDate.Equal(at(1, 12)), task.DueDate)
+	assert.Equal(t, "FREQ=HOURLY;COUNT=2", task.Repeats)
+
+	// Counting from the completion skips nothing.
+	task = complete(&Task{Repeats: "FREQ=DAILY;COUNT=5", DueDate: at(1, 9), RepeatsFromCurrentDate: true}, at(3, 10))
+	assert.Equal(t, "FREQ=DAILY;COUNT=4", task.Repeats)
 }

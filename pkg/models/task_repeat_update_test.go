@@ -620,16 +620,16 @@ func TestTaskRepeatRuleTextWrites(t *testing.T) {
 // TestDecrementedRule pins the COUNT decrement completion applies (setTaskDatesRRule) and the
 // occurrence query reuses.
 func TestDecrementedRule(t *testing.T) {
-	next, ok := decrementedRule("FREQ=DAILY;INTERVAL=1;COUNT=3")
+	next, ok := decrementedRule("FREQ=DAILY;INTERVAL=1;COUNT=3", 0)
 	assert.True(t, ok)
 	assert.Equal(t, "FREQ=DAILY;INTERVAL=1;COUNT=2", next)
 
-	next, ok = decrementedRule("COUNT=2;FREQ=WEEKLY")
+	next, ok = decrementedRule("COUNT=2;FREQ=WEEKLY", 0)
 	assert.True(t, ok)
 	assert.Equal(t, "FREQ=WEEKLY;COUNT=1", next, "serialised canonically, as completion stores it")
 
 	for _, rule := range []string{"FREQ=DAILY;COUNT=1", "FREQ=DAILY", "", "not a rule"} {
-		_, ok := decrementedRule(rule)
+		_, ok := decrementedRule(rule, 0)
 		assert.False(t, ok, rule)
 	}
 }

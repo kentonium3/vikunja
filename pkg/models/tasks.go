@@ -2634,7 +2634,7 @@ func setTaskDatesRRule(oldTask, newTask *Task, now time.Time, zone *time.Locatio
 	// text byte-identical (resolveIncomingRepeat's equal-echo rule), and so does a stale
 	// client echoing the higher COUNT it read before the decrement (isStaleCount).
 	// nextOccurrence parsed the same text, so this parse cannot fail.
-	if next, ok := decrementedRule(oldTask.Repeats); ok {
+	if next, ok := decrementedRule(oldTask.Repeats, res.Passed); ok {
 		newTask.Repeats = next
 	}
 

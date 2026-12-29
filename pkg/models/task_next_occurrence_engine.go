@@ -138,6 +138,8 @@ type recurrence struct {
 type occurrence struct {
 	at time.Time
 	f  time.Time
+	// passed is how many further occurrences of a COUNT rule a due date skipped to get here.
+	passed int
 }
 
 func newRecurrence(in nextOccurrenceInput, opt *rrule.ROption, bounded rrule.ROption) (*recurrence, error) {
@@ -217,7 +219,7 @@ func (r *recurrence) next(anchorF, anchorAt, from time.Time, clamp bool) (occurr
 	}
 	if r.family == familyElapsed {
 		at := r.nextElapsed(anchorAt, from)
-		return occurrence{at: at, f: r.float(at)}, !at.IsZero()
+		return occurrence{at: at, f: r.float(at), passed: r.passedElapsed(anchorAt, at)}, !at.IsZero()
 	}
 	if r.periodDays > 0 {
 		return r.nextWholePeriod(anchorF, from), true
@@ -233,6 +235,20 @@ func (r *recurrence) next(anchorF, anchorAt, from time.Time, clamp bool) (occurr
 		dtstart = clampRRuleAnchor(r.opt, anchorF, r.float(r.now))
 	}
 	return r.nextIterated(dtstart, from)
+}
+
+// passedElapsed is how many occurrences of a sub-daily COUNT rule lie between anchor and next.
+func (r *recurrence) passedElapsed(anchor, next time.Time) int {
+	if r.opt.Count <= 0 || next.IsZero() {
+		return 0
+	}
+	plain := *r.opt
+	plain.Count, plain.Until = 0, time.Time{}
+	step, ok := fixedDurationForRRule(&plain)
+	if !ok {
+		return 0
+	}
+	return max(0, int(next.Sub(anchor.Truncate(time.Second))/step)-1)
 }
 
 // nextElapsed steps a sub-daily rule on the instant timeline, unchanged from the earlier
@@ -355,6 +371,7 @@ func (r *recurrence) nextIterated(dtstart, from time.Time) (occurrence, bool) {
 // due-date occurrence in a gap is skipped before it is buffered, so it never gets a rank and does
 // not count.
 func (r *recurrence) nextCounted(dtstart, from time.Time) (occurrence, bool) {
+	dtstartAt := r.localise(dtstart)
 	rule, until, err := r.floatingRule(dtstart)
 	if err != nil {
 		return occurrence{}, false
@@ -362,7 +379,7 @@ func (r *recurrence) nextCounted(dtstart, from time.Time) (occurrence, bool) {
 	next := rule.Iterator()
 	var pending []occurrence // not yet final, distinct, in instant order
 	var lastFinal time.Time
-	rank := 0
+	rank, passed := 0, 0
 	for {
 		f, ok := next()
 		for len(pending) > 0 && (!ok || f.After(r.float(pending[0].at).Add(lookAround))) {
@@ -372,7 +389,11 @@ func (r *recurrence) nextCounted(dtstart, from time.Time) (occurrence, bool) {
 				return occurrence{}, false
 			}
 			if o.at.After(from) {
+				o.passed = passed
 				return o, true
+			}
+			if o.at.After(dtstartAt) {
+				passed++
 			}
 			lastFinal = o.at
 		}
@@ -445,6 +466,10 @@ func (r *recurrence) withDueDate(in nextOccurrenceInput) (nextOccurrenceResult, 
 
 	res := unmovedResult(in, "")
 	res.Due = datedValue{At: next.at.In(r.zone)}
+	// Counting from the completion starts a new series: nothing was skipped.
+	if !in.FromCompletion {
+		res.Passed = next.passed
+	}
 	if next.at.Equal(in.Due.At) {
 		// The next occurrence is the stored due date itself: no companion moves.
 		return res, true

@@ -169,14 +169,15 @@ func resolveUpdateRepeat(stored string, t *Task) (repeatDecision, error) {
 	return strictDecision(t, decision, err)
 }
 
-// decrementedRule is rule after one completion: COUNT lowered by one when it is above 1.
+// decrementedRule is rule after one completion: COUNT, when above 1, lowered by the completed
+// occurrence and the passed ones skipped with it, to no less than 1 (0 would mean no limit).
 // ok is false when nothing changed (no COUNT above 1, or rule does not parse).
-func decrementedRule(rule string) (next string, ok bool) {
+func decrementedRule(rule string, passed int) (next string, ok bool) {
 	opt, err := parseRuleText(rule)
 	if err != nil || opt.Count <= 1 {
 		return "", false
 	}
-	opt.Count--
+	opt.Count = max(1, opt.Count-1-passed)
 	return storedRuleText(opt), true
 }
 

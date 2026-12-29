@@ -66,13 +66,14 @@ type nextOccurrenceResult struct {
 	Due, Start, End datedValue   // moved dates in Zone
 	Reminders       []datedValue // same order as the input
 	Reason          noNextReason // "" when the dates moved; otherwise nothing moved
+	Passed          int          // occurrences of a COUNT rule skipped between the due date and Due
 }
 
 // nextOccurrence is the next occurrence of a repeating task's dates: the one function completion
 // calls to move them. It first applies completion's guards in their order; the first that applies
 // decides the reason, and nothing moves. It is pure: it reads neither the clock, the
 // configuration, the database nor the process zone, and it never changes its input. It never
-// decrements COUNT either; completion writes COUNT-1 back.
+// decrements COUNT either; completion writes it back (decrementedRule).
 //
 // The rule is evaluated in Zone: calendar-unit rules on its local calendar and wall clock,
 // sub-daily ones by elapsed time. A generated due date whose wall clock does not exist in Zone (a
