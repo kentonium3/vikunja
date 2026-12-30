@@ -197,7 +197,16 @@ func (t *Task) RestoreCompletion(s *xorm.Session, a web.Auth, rec *TaskCompletio
 	if restore.Done || restore.RepeatsRRule == "" {
 		return ErrInvalidData{Message: "completion_restore.restore must describe an open recurring task."}
 	}
-	if _, err := validateRRuleSyntax(restore.RepeatsRRule); err != nil {
+	opt, err := validateRRuleSyntax(restore.RepeatsRRule)
+	if err != nil {
+		return err
+	}
+	// The record is unsigned: check its reminders as any other write does.
+	reminderChecks := make([]*TaskReminder, 0, len(restore.Reminders))
+	for _, r := range restore.Reminders {
+		reminderChecks = append(reminderChecks, &TaskReminder{RelativePeriod: r.RelativePeriod, RelativeTo: ReminderRelation(r.RelativeTo)})
+	}
+	if err := updateRelativeReminderDates(&Task{ID: t.ID, Reminders: reminderChecks}, nil); err != nil {
 		return err
 	}
 
@@ -212,6 +221,11 @@ func (t *Task) RestoreCompletion(s *xorm.Session, a web.Auth, rec *TaskCompletio
 	}
 	if !rec.Expected.matches(&stored, reminders) {
 		return ErrTaskCompletionRestoreConflict{TaskID: t.ID}
+	}
+
+	// A rule the creation policy rejects only comes back if the task still holds it.
+	if rrulePolicyRejects(opt) && restore.RepeatsRRule != stored.Repeats {
+		return ErrInvalidData{Message: "Invalid RRULE: sub-daily frequencies cannot be combined with BY* components"}
 	}
 
 	restored := stored

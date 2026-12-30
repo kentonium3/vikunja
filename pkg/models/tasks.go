@@ -2404,6 +2404,9 @@ func validateRRule(rruleStr string) error {
 	if rrulePolicyRejects(opt) {
 		return ErrInvalidData{Message: "Invalid RRULE: sub-daily frequencies cannot be combined with BY* components"}
 	}
+	if countAndUntil(opt) {
+		return ErrInvalidData{Message: "Invalid RRULE: COUNT and UNTIL cannot both be set"}
+	}
 	return nil
 }
 

@@ -207,6 +207,38 @@ func TestTaskCompletionRestore(t *testing.T) {
 		assertPreCompletionState(t, stored)
 	})
 
+	t.Run("a restore is validated like other writes", func(t *testing.T) {
+		// Risk: the record is unsigned, so restore may hold anything the client likes.
+		e, token := seedRestoreTask(t, "FREQ=DAILY;INTERVAL=1")
+		undo := completeAndGetUndo(t, e, token, `{"done":true}`)
+		restore := undo["restore"].(map[string]any)
+		completed, _ := readRestoreTask(t)
+
+		rule := restore["repeats_rrule"]
+		restore["repeats_rrule"] = "FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30"
+		code, resp := restoreWith(t, e, token, undo)
+		assert.Equal(t, http.StatusBadRequest, code, resp)
+
+		restore["repeats_rrule"] = rule
+		reminder := restore["reminders"].([]any)[0].(map[string]any)
+		reminder["relative_to"], reminder["relative_period"] = "x", 1
+		code, resp = restoreWith(t, e, token, undo)
+		assert.Equal(t, http.StatusBadRequest, code, resp)
+
+		task, _ := readRestoreTask(t)
+		assert.Equal(t, completed.Repeats, task.Repeats)
+		assert.True(t, completed.DueDate.Equal(task.DueDate))
+	})
+
+	t.Run("a stored COUNT with UNTIL comes back", func(t *testing.T) {
+		const stored = "FREQ=DAILY;COUNT=3;UNTIL=20401231T000000Z"
+		e, token := seedRestoreTask(t, stored)
+		undo := completeAndGetUndo(t, e, token, `{"done":true}`)
+		code, resp := restoreWith(t, e, token, undo)
+		require.Equal(t, http.StatusOK, code, resp)
+		assertPreCompletionState(t, stored)
+	})
+
 	t.Run("a relevant edit after completion refuses the restore and changes nothing", func(t *testing.T) {
 		// Risk: a stale Undo overwrites newer work.
 		e, token := seedRestoreTask(t, "FREQ=DAILY;INTERVAL=1;COUNT=2")

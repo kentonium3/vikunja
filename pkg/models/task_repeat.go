@@ -110,7 +110,7 @@ func NormalizeRRule(raw string) (normalized string, ok bool) {
 	if err != nil {
 		return "", false
 	}
-	if checkRRuleWriteLimits(opt) != nil || rrulePolicyRejects(opt) {
+	if checkRRuleWriteLimits(opt) != nil || rrulePolicyRejects(opt) || countAndUntil(opt) {
 		return "", false
 	}
 	normalized = opt.RRuleString()
@@ -153,9 +153,8 @@ var rruleIntDomains = []struct {
 // keeps rrule-go's per-period slice well under a MB and still admits every rule the editor, the
 // importers and the legacy migration produce, which have at most a handful of times per day: a
 // yearly rule may hold up to 27 times of day, a monthly one 322, a weekly one 1,428 and a daily one
-// 10,000. Monthly and yearly anchors are not clamped, so a dense in-budget rule on an
-// ancient due date still costs a fraction of a second per completion; under the earlier 100,000
-// it cost seconds.
+// 10,000. Old anchors are clamped (clampRRuleAnchor, clampMonthlyAnchor), so a dense in-budget
+// rule costs a fraction of a second per completion however old its due date.
 const maxOccurrencesPerPeriod = 10_000
 
 // maxBySetPos is the most BYSETPOS values a rule may hold.
@@ -377,6 +376,12 @@ func boundedForEvaluation(opt *rrule.ROption) (rrule.ROption, error) {
 		return rrule.ROption{}, err
 	}
 	return bounded, nil
+}
+
+// countAndUntil reports the combination RFC 5545 forbids. New writes refuse it; stored rules keep
+// it and are still evaluated.
+func countAndUntil(opt *rrule.ROption) bool {
+	return opt.Count > 0 && !opt.Until.IsZero()
 }
 
 // rrulePolicyRejects reports whether a rule is barred by our recurrence policy.

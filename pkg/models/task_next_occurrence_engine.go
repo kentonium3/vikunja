@@ -231,8 +231,36 @@ func (r *recurrence) next(anchorF, anchorAt, from time.Time, clamp bool) (occurr
 		// BY-part DAILY/WEEKLY anchors skip whole periods to within a year of now. On the floating
 		// timeline the day count is exact, so the phase is kept.
 		dtstart = clampRRuleAnchor(r.opt, anchorF, r.float(r.now))
+		dtstart = clampMonthlyAnchor(r.opt, dtstart, r.float(r.now))
 	}
 	return r.nextIterated(dtstart, from)
+}
+
+// clampMonthlyAnchor is clampRRuleAnchor for MONTHLY and YEARLY rules with several times of day: it
+// skips whole intervals to at least a year before now. Other rules are cheap and keep their anchor
+// (and with it rrule-go's search window). It only lands on a month that has the anchor's day, since a rule
+// without BY parts takes its day (and a YEARLY one its month) from DTSTART.
+func clampMonthlyAnchor(opt *rrule.ROption, anchor, now time.Time) time.Time {
+	if max(1, len(opt.Byhour))*max(1, len(opt.Byminute))*max(1, len(opt.Bysecond)) == 1 {
+		return anchor
+	}
+	step := max(1, opt.Interval)
+	switch opt.Freq {
+	case rrule.MONTHLY:
+	case rrule.YEARLY:
+		step *= 12
+	default:
+		return anchor
+	}
+	cutoff := now.AddDate(-1, 0, 0)
+	months := (cutoff.Year()-anchor.Year())*12 + int(cutoff.Month()) - int(anchor.Month()) - 1
+	for k := months / step; k > 0; k-- {
+		moved := anchor.AddDate(0, k*step, 0)
+		if moved.Day() == anchor.Day() {
+			return moved
+		}
+	}
+	return anchor
 }
 
 // nextElapsed steps a sub-daily rule on the instant timeline, unchanged from the earlier

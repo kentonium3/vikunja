@@ -110,12 +110,36 @@ func RenderStoredRRule(t *Task, zoneOf func() *time.Location) (rendered string, 
 	return rendered, true
 }
 
+// The budget of boundedSeriesLength, spent on every render: at most maxRenderSteps steps, and at
+// most maxRenderWork occurrences over all of them (a step materialises about one period).
+const (
+	maxRenderSteps = 2_500
+	maxRenderWork  = 100_000
+)
+
+// renderSteps is how many steps the budget allows for a rule.
+func renderSteps(raw string) int {
+	opt, err := parseRuleText(raw)
+	if err != nil {
+		return 0
+	}
+	bounded, err := boundedForEvaluation(opt)
+	if err != nil {
+		return 0
+	}
+	perPeriod := periodDays[bounded.Freq]
+	for _, times := range [][]int{bounded.Byhour, bounded.Byminute, bounded.Bysecond} {
+		perPeriod *= max(1, len(times))
+	}
+	return min(maxRenderSteps, maxRenderWork/max(1, perPeriod))
+}
+
 // boundedSeriesLength is how many occurrences the model gives the task's series, anchor included, when
 // COUNT and UNTIL are both stored: the model's engine is stepped from the anchor in the task's zone
-// until it stops. COUNT bounds the walk, capped at maxRRuleCount (the model evaluates no rule with a
-// larger COUNT). determined is false when the engine cannot answer: no anchor, a refusal that is not
-// the series ending, or a series still running at the cap. The caller then renders UNTIL alone, which
-// cannot advertise more than the series.
+// until it stops. COUNT bounds the walk, capped by the render budget (renderSteps). determined is
+// false when the walk cannot answer: no anchor, a refusal that is not the series ending, or a series
+// still running at the cap. The caller then renders UNTIL alone, which is valid but, for a COUNT
+// beyond the budget, can advertise more than the series.
 func boundedSeriesLength(t *Task, raw string, zoneOf func() *time.Location, stored int) (length int, determined bool) {
 	anchor := t.DueDate
 	if anchor.IsZero() {
@@ -137,7 +161,7 @@ func boundedSeriesLength(t *Task, raw string, zoneOf func() *time.Location, stor
 		Repeats: raw, RepeatsFromCurrentDate: t.RepeatsFromCurrentDate,
 		DueDate: t.DueDate, StartDate: t.StartDate, EndDate: t.EndDate,
 	}, nil, anchor, zone)
-	for steps := 0; steps < min(stored, maxRRuleCount); steps++ {
+	for steps := 0; steps < min(stored, renderSteps(raw)); steps++ {
 		res := nextOccurrence(in)
 		if res.Reason == "" {
 			in = nextOccurrenceStep(in, res)

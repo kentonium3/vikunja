@@ -209,3 +209,30 @@ func TestRenderStoredRRule_UnparseableIsOmitted(t *testing.T) {
 		assert.False(t, ok, raw)
 	}
 }
+
+// A stored COUNT+UNTIL rule must not make a render simulate thousands of dense occurrences, and no
+// new write stores the combination.
+func TestRenderStoredRRule_CountAndUntilIsCheap(t *testing.T) {
+	list := func(n int) string {
+		values := make([]string, n)
+		for i := range values {
+			values[i] = strconv.Itoa(i)
+		}
+		return strings.Join(values, ",")
+	}
+	due := time.Date(2030, time.January, 7, 10, 0, 0, 0, time.UTC)
+	rule := "FREQ=DAILY;COUNT=10000;UNTIL=99991231T000000Z;BYHOUR=" + list(24) + ";BYMINUTE=" + list(60) + ";BYSECOND=" + list(6)
+
+	start := time.Now()
+	rendered, ok := RenderStoredRRule(&Task{Repeats: rule, DueDate: due}, nil)
+	elapsed := time.Since(start)
+
+	require.True(t, ok)
+	assertWireRule(t, rendered, due)
+	assert.Less(t, elapsed, raceSlowdown*500*time.Millisecond)
+
+	const both = "FREQ=DAILY;COUNT=3;UNTIL=20301231T000000Z"
+	require.Error(t, validateRRule(both))
+	_, ok = NormalizeRRule(both)
+	assert.False(t, ok)
+}

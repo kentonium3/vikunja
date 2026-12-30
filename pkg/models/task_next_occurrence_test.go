@@ -22,6 +22,7 @@ import (
 	"go/token"
 	"sort"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1550,5 +1551,50 @@ func TestRelativeReminderTimeIgnoresTheProcessZone(t *testing.T) {
 	ny := mustZone(t, "America/New_York")
 	for _, c := range newYorkRelativeReminderCases() {
 		t.Run(c.name, func(t *testing.T) { assertRelativeReminderCase(t, c, ny) })
+	}
+}
+
+// A dense MONTHLY or YEARLY rule must not walk every period since an ancient due date, and skipping
+// periods must not change what an ordinary rule gives.
+func TestNextOccurrenceOldMonthlyAndYearlyAnchor(t *testing.T) {
+	list := func(n int) string {
+		values := make([]string, n)
+		for i := range values {
+			values[i] = strconv.Itoa(i)
+		}
+		return strings.Join(values, ",")
+	}
+	berlin := mustZone(t, "Europe/Berlin")
+	at := func(y int, m time.Month, d, h, minute int) time.Time {
+		return time.Date(y, m, d, h, minute, 0, 0, time.UTC)
+	}
+
+	t.Run("dense", func(t *testing.T) {
+		in := nextOccurrenceInput{
+			Rule: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=" + list(24) + ";BYMINUTE=" + list(13),
+			Due:  dated(time.Date(1830, 1, 1, 0, 0, 0, 0, time.UTC)), Now: nextOccurrenceNow, Zone: berlin,
+		}
+		start := time.Now()
+		res := nextOccurrence(in)
+		assert.Less(t, time.Since(start), raceSlowdown*500*time.Millisecond)
+		require.Equal(t, noNextReason(""), res.Reason)
+		assert.True(t, res.Due.At.Equal(time.Date(2026, 10, 22, 14, 0, 28, 0, berlin)), "got %v", res.Due.At)
+	})
+
+	for _, c := range []struct {
+		rule      string
+		due, want time.Time
+	}{
+		{"FREQ=MONTHLY;BYHOUR=9,10", at(1830, 1, 31, 9, 0), at(2026, 10, 31, 9, 0)},
+		{"FREQ=MONTHLY;INTERVAL=5;BYHOUR=9,10", at(1830, 3, 31, 9, 0), at(2028, 7, 31, 9, 0)},
+		{"FREQ=MONTHLY;INTERVAL=7;BYDAY=-1FR;BYHOUR=9,10", at(1900, 1, 26, 9, 0), at(2027, 3, 26, 9, 0)},
+		{"FREQ=YEARLY;BYHOUR=9,10", at(1896, 2, 29, 9, 0), at(2028, 2, 29, 9, 0)},
+		{"FREQ=YEARLY;INTERVAL=3;BYHOUR=9,10", at(1830, 5, 4, 9, 0), at(2028, 5, 4, 9, 0)},
+	} {
+		t.Run(c.rule, func(t *testing.T) {
+			res := nextOccurrence(nextOccurrenceInput{Rule: c.rule, Due: dated(c.due), Now: nextOccurrenceNow, Zone: time.UTC})
+			require.Equal(t, noNextReason(""), res.Reason)
+			assert.True(t, res.Due.At.Equal(c.want), "got %v, want %v", res.Due.At, c.want)
+		})
 	}
 }
