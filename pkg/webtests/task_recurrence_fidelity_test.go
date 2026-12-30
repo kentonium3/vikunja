@@ -412,7 +412,7 @@ func TestTaskRecurrenceFidelity(t *testing.T) {
 		assert.Contains(t, stored, "COUNT=5")
 	})
 
-	t.Run("v1 POST of the task as read keeps the rule, omitting repeat clears it", func(t *testing.T) {
+	t.Run("v1 POST of the task as read keeps the rule, omitting repeat too", func(t *testing.T) {
 		e, token := setup(t, easterRule)
 
 		task := readTaskV1(t, e, token)
@@ -432,7 +432,7 @@ func TestTaskRecurrenceFidelity(t *testing.T) {
 		delete(task, "repeat")
 		rec = humaRequest(t, e, http.MethodPost, taskPathV1, marshal(t, task), token, "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assert.Empty(t, storedRule(t, 1), "v1 is a full replace: an absent repeat clears the rule")
+		assert.Equal(t, easterRule, storedRule(t, 1), "clients of the older API do not know repeat: its absence says nothing")
 	})
 
 	t.Run("v1 POST of repeat null clears the rule", func(t *testing.T) {

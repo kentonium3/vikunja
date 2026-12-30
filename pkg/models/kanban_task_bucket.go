@@ -165,7 +165,7 @@ func updateTaskBucket(s *xorm.Session, a web.Auth, b *TaskBucket) (err error) {
 				completionZone = resolveTaskZone(s, a, zoneProjectID)
 				updateDone(&oldTask, task, completionZone)
 				// Return the structured repeat as advanced by this completion.
-				task.Repeat = taskRepeatFromRRule(task.Repeats)
+				task.populateRepeat()
 				// Only reopened occurrences return to the default or previous bucket;
 				// one that had no bucket yet takes the view's fallback bucket.
 				if !task.Done {

@@ -126,6 +126,10 @@ describe('task mutations', () => {
 		expect(client.getQueryData<Task>(taskKeys.detail(1))?.title).toBe('new')
 	})
 
+	it('never sends the derived legacy repeat fields back', () => {
+		expect(taskWriteBody({id: 7, title: 'a', repeat_after: 86400, repeat_mode: 0})).toEqual({title: 'a'})
+	})
+
 	it('clears a rule with an explicit null and never sends the read-only flag', async () => {
 		const client = new QueryClient()
 		client.setQueryData(taskKeys.detail(1), {id: 1, repeat: {freq: 'daily', interval: 1}})

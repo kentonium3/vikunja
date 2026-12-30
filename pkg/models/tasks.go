@@ -95,6 +95,9 @@ type Task struct {
 	// Structured recurrence pattern for the API. Mirrors RFC 5545 RRULE fields.
 	// Converted to/from the Repeats RRULE string at the API boundary.
 	Repeat *TaskRepeat `xorm:"-" json:"repeat,omitempty" doc:"The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters."`
+	// The pre-RRULE recurrence fields, derived from the stored rule (task_repeat_legacy.go).
+	RepeatAfter LegacyRepeatValue `xorm:"-" json:"repeat_after" swaggertype:"integer" doc:"Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored."`
+	RepeatMode  LegacyRepeatValue `xorm:"-" json:"repeat_mode" swaggertype:"integer" doc:"Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind."`
 	// If true, the next occurrence is calculated from the completion date rather than the original due date.
 	RepeatsFromCurrentDate bool `xorm:"null default false" json:"repeats_from_current_date" doc:"When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date."`
 	// The task priority. Can be anything you want, it is possible to sort by this later.
@@ -201,6 +204,9 @@ type Task struct {
 	// RepeatsText is the v2 API's repeats_rrule as sent: nil when the field was absent, ""
 	// to clear. Never stored or serialised; resolveV2Repeat maps it onto the write path.
 	RepeatsText *string `xorm:"-" json:"-"`
+
+	// v1 records the recurrence keys of a v1 request body (NoteV1Body).
+	v1 v1Keys
 
 	// op is the write's private operation state (taskOperation); never serialised or cloned on.
 	op *taskOperation
@@ -958,7 +964,7 @@ func addMoreInfoToTasks(s *xorm.Session, taskMap map[int64]*Task, a web.Auth, vi
 		task.IsFavorite = taskFavorites[task.ID]
 
 		// Populate structured repeat from RRULE string
-		task.Repeat = taskRepeatFromRRule(task.Repeats)
+		task.populateRepeat()
 
 		if reactions != nil {
 			r, has := reactions[task.ID]
@@ -1235,6 +1241,9 @@ func createTasksInViews(s *xorm.Session, projectID int64, tasks []*Task, a web.A
 		}
 
 		// A raw rule set by a trusted caller (duplication, importers, CalDAV) is kept verbatim.
+		if err := applyLegacyRepeat(s, a, t, &Task{}, projectID); err != nil {
+			return ErrInvalidTaskInBulkCreation{Index: i, Err: err}
+		}
 		decision, err := resolveCreateRepeat(t)
 		if err != nil {
 			return ErrInvalidTaskInBulkCreation{Index: i, Err: err}
@@ -1328,7 +1337,7 @@ func createTasksInViews(s *xorm.Session, projectID int64, tasks []*Task, a web.A
 		})
 
 		// Populate structured repeat for API response
-		t.Repeat = taskRepeatFromRRule(t.Repeats)
+		t.populateRepeat()
 	}
 
 	events.DispatchOnCommit(s, &TasksBatchCreatedEvent{
@@ -1528,11 +1537,17 @@ func SelectInitialDue(s *xorm.Session, a web.Auth, task *Task, initialDueTime st
 		if projectID == 0 {
 			projectID = stored.ProjectID
 		}
+		if err := applyLegacyRepeat(s, a, task, &stored, projectID); err != nil {
+			return "", "", err
+		}
 		decision, err = resolveUpdateRepeat(stored.Repeats, task)
 		if err != nil {
 			return "", "", err
 		}
 	} else {
+		if err := applyLegacyRepeat(s, a, task, &Task{}, projectID); err != nil {
+			return "", "", err
+		}
 		decision, err = resolveCreateRepeat(task)
 		if err != nil {
 			return "", "", err
@@ -1613,11 +1628,17 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 			"is_favorite": true,
 		}
 		cols := []string{}
+		named := map[string]bool{}
 		for _, f := range fields {
+			named[f] = true
 			// `repeat` and `repeats_rrule` (v2) are the public field names for the RRULE; the
 			// stored column is `repeats`.
-			if f == "repeat" || f == "repeats_rrule" {
+			// repeat_after and repeat_mode are the names of clients of the pre-RRULE API.
+			if f == "repeat" || f == "repeats_rrule" || f == "repeat_after" || f == "repeat_mode" {
 				f = "repeats"
+				if fieldSet[f] {
+					continue
+				}
 			}
 			if !allowed[f] && !relationFields[f] {
 				return ErrInvalidTaskColumn{Column: f}
@@ -1626,6 +1647,18 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 				cols = append(cols, f)
 			}
 			fieldSet[f] = true
+		}
+
+		// Only the named fields are read from the values.
+		t.RepeatAfter.Sent, t.RepeatMode.Sent = named["repeat_after"], named["repeat_mode"]
+		if t.RepeatAfter.Sent || t.RepeatMode.Sent {
+			if !named["repeat"] && !named["repeats"] && !named["repeats_rrule"] {
+				t.Repeat, t.RepeatsText = nil, nil
+			}
+			if !fieldSet["repeats_from_current_date"] {
+				cols = append(cols, "repeats_from_current_date")
+				fieldSet["repeats_from_current_date"] = true
+			}
 		}
 		colsToUpdate = cols
 
@@ -1691,6 +1724,13 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	// Recurrence write rules. A field-masked update whose mask excludes
 	// recurrence keeps the stored rule, copied above, and never re-validates it.
 	if len(fields) == 0 || fieldSet["repeats"] {
+		zoneProjectID := t.ProjectID
+		if zoneProjectID == 0 {
+			zoneProjectID = ot.ProjectID
+		}
+		if err := applyLegacyRepeat(s, a, t, &ot, zoneProjectID); err != nil {
+			return err
+		}
 		decision, err := resolveUpdateRepeat(ot.Repeats, t)
 		if err != nil {
 			return err
@@ -1778,10 +1818,8 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	// stale echo keeps the stored rule (isStaleCount), so it still completes from the stored COUNT.
 	//
 	// An update that clears the rule while completing the task still steps the old rule and
-	// reopens the task, but the rule stays cleared. v1's full-replace update clears the rule
-	// whenever repeat is omitted, so a v1 {"done": true} on a repeating task lands here,
-	// and upstream has always reopened it for its next occurrence (webtest "Repeating task
-	// update done"); writing the stepped old rule back would undo the clear.
+	// reopens the task, but the rule stays cleared; writing the stepped old rule back would undo
+	// the clear.
 	//
 	// An update that adds a rule to a task that had none, together with done: true, leaves the task
 	// done with the new rule stored, as upstream did (no step, no COUNT decrement). A replacement
@@ -2010,7 +2048,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	}
 
 	// Populate structured repeat for API response
-	t.Repeat = taskRepeatFromRRule(t.Repeats)
+	t.populateRepeat()
 
 	events.DispatchOnCommit(s, &TaskUpdatedEvent{
 		Task: t,

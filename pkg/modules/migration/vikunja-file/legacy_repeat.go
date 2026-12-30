@@ -157,6 +157,9 @@ func applyImportedRecurrenceToProjects(projects []*models.ProjectWithTasksAndBuc
 }
 
 func applyImportedRecurrenceToTask(t *models.TaskWithComments, legacy *legacyTask, loc *time.Location) {
+	// An export carries the derived repeat_after/repeat_mode too. Only the rules below count, so
+	// that the create path cannot bring back a rule from them.
+	t.RepeatAfter, t.RepeatMode = models.LegacyRepeatValue{}, models.LegacyRepeatValue{}
 	switch {
 	case t.RepeatsRRule != "":
 		t.Repeats = t.RepeatsRRule

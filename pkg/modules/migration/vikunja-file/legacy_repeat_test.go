@@ -118,6 +118,10 @@ func TestApplyImportedRecurrence(t *testing.T) {
 	require.NoError(t, applyImportedRecurrence(projects, data, time.UTC))
 
 	tasks := projects[0].Tasks
+	for _, task := range tasks {
+		assert.Equal(t, models.LegacyRepeatValue{}, task.RepeatAfter, "the create path must not read the legacy pair again")
+		assert.Equal(t, models.LegacyRepeatValue{}, task.RepeatMode)
+	}
 	assert.Equal(t, "FREQ=YEARLY;BYEASTER=0", tasks[0].Repeats, "repeats_rrule wins")
 	assert.Nil(t, tasks[0].Repeat, "the projection is dropped so the text is stored verbatim")
 
@@ -140,6 +144,6 @@ func TestApplyImportedRecurrence(t *testing.T) {
 func TestApplyImportedRecurrenceRejectsMalformedLegacyKeys(t *testing.T) {
 	data := []byte(`[{"id": 1, "tasks": [{"id": 1, "repeat_after": "daily"}]}]`)
 	var projects []*models.ProjectWithTasksAndBuckets
-	require.NoError(t, json.Unmarshal(data, &projects))
+	require.Error(t, json.Unmarshal(data, &projects), "the decode into tasks refuses it too")
 	require.Error(t, applyImportedRecurrence(projects, data, time.UTC))
 }

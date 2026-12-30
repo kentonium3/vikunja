@@ -17,8 +17,12 @@
 package routes
 
 import (
+	"bytes"
+	"io"
 	"net/http"
 	"strings"
+
+	"code.vikunja.io/api/pkg/models"
 
 	"github.com/labstack/echo/v5"
 )
@@ -39,5 +43,19 @@ func (b *bodyBinder) Bind(c *echo.Context, target any) error {
 			return echo.NewHTTPError(http.StatusUnsupportedMediaType, "Only JSON request bodies are accepted.")
 		}
 	}
-	return b.DefaultBinder.Bind(c, target)
+	task, isTask := target.(*models.Task)
+	if !isTask || req.ContentLength == 0 {
+		return b.DefaultBinder.Bind(c, target)
+	}
+	// The v1 task update needs to know which recurrence keys the body has.
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "Could not read the request body.").Wrap(err)
+	}
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	if err := b.DefaultBinder.Bind(c, target); err != nil {
+		return err
+	}
+	task.NoteV1Body(raw)
+	return nil
 }

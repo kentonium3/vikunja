@@ -67,6 +67,10 @@ func TestTaskRepeatSchema_MCPTool(t *testing.T) {
 			assert.NotEmpty(t, rule.Description)
 			assert.Contains(t, rule.Description, "null is treated as absent")
 
+			// The fields of clients of the older API would be a second input for the same thing.
+			assert.NotContains(t, spec.schema.Properties, "repeat_after")
+			assert.NotContains(t, spec.schema.Properties, "repeat_mode")
+
 			fromCompletion := spec.schema.Properties["repeats_from_current_date"]
 			require.NotNil(t, fromCompletion)
 			assert.Contains(t, fromCompletion.Description, "completed")

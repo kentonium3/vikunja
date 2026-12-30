@@ -2674,6 +2674,14 @@ export type Task = {
      */
     repeat?: TaskRepeat;
     /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
+    /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
     repeats_from_current_date?: boolean;
@@ -3087,6 +3095,14 @@ export type TaskCreateBody = {
      */
     repeat?: TaskRepeat;
     /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
+    /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
     repeats_from_current_date?: boolean;
@@ -3277,6 +3293,14 @@ export type TaskReadOneBody = {
      * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
+    /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
     /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
@@ -3648,6 +3672,14 @@ export type TaskWriteBody = {
      * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
+    /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
     /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
@@ -4353,6 +4385,14 @@ export type TrashedTask = {
      * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeat;
+    /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
     /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
@@ -6182,6 +6222,14 @@ export type TaskWritable = {
      */
     repeat?: TaskRepeatWritable;
     /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
+    /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
     repeats_from_current_date?: boolean;
@@ -6276,6 +6324,14 @@ export type TaskCreateBodyWritable = {
      */
     repeat?: TaskRepeatWritable;
     /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
+    /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
     repeats_from_current_date?: boolean;
@@ -6352,6 +6408,14 @@ export type TaskReadOneBodyWritable = {
      * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
+    /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
     /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
@@ -6530,6 +6594,14 @@ export type TaskWriteBodyWritable = {
      * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
+    /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
     /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */
@@ -6784,6 +6856,14 @@ export type TrashedTaskWritable = {
      * The recurrence, as RFC 5545 RRULE parts. When the task has a due date, it is the first occurrence. Completing the task moves its dates to the next occurrence and reopens it. Send null to remove the recurrence. On the v2 API a new or changed rule must conform to RFC 5545 section 3.3.10 (BYMONTHDAY with weekly, for example, is refused) and may not use BYEASTER; an unchanged stored rule is kept as it is. A partial update (PATCH) leaves an omitted repeat unchanged; a full update (PUT) replaces every field, so an omitted repeat removes it too. The whole rule, written out as RRULE text, must fit in 500 characters.
      */
     repeat?: TaskRepeatWritable;
+    /**
+     * Derived from the recurrence, for clients of the older API: the interval in seconds, or 0 when the rule is not a plain interval. Never stored.
+     */
+    repeat_after?: number;
+    /**
+     * Derived from the recurrence, for clients of the older API: 0 after repeat_after seconds, 1 monthly, 2 repeat_after seconds from completion. 0 with a repeat_after of 0 means no rule of this kind.
+     */
+    repeat_mode?: number;
     /**
      * When true, the next occurrence is counted from the moment the task is completed instead of from its previous due date.
      */

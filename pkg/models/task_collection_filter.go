@@ -535,7 +535,8 @@ func getNativeValueForTaskField(fieldName string, comparator taskFilterComparato
 	}
 
 	field, ok := reflect.TypeOf(&Task{}).Elem().FieldByName(realFieldName)
-	if !ok {
+	// The legacy repeat fields are derived, there is no column to filter on.
+	if !ok || field.Type == reflect.TypeOf(LegacyRepeatValue{}) {
 		return nil, nil, ErrInvalidTaskField{TaskField: fieldName}
 	}
 

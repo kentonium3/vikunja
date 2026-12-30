@@ -257,12 +257,25 @@ var referenceSchemas = map[string]bool{
 
 // Accepted by the schema but ignored on write.
 var unwritable = map[string]map[string]string{
-	"tasks-update": {
+	"tasks-create":      legacyRepeatHints(nil),
+	"tasks-bulk-create": legacyRepeatHints(nil),
+	"tasks-update": legacyRepeatHints(map[string]string{
 		"bucket_id": bucketMoveHint,
-	},
-	"tasks-bulk-update": {
+	}),
+	"tasks-bulk-update": legacyRepeatHints(map[string]string{
 		"bucket_id": bucketMoveHint,
-	},
+	}),
+}
+
+// repeat_after and repeat_mode only exist for clients of the older API; offering both them and
+// repeat would be two inputs for one thing.
+func legacyRepeatHints(hints map[string]string) map[string]string {
+	if hints == nil {
+		hints = map[string]string{}
+	}
+	hints["repeat_after"] = "use repeat"
+	hints["repeat_mode"] = "use repeat and repeats_from_current_date"
+	return hints
 }
 
 const bucketMoveHint = "move the task between kanban buckets with task_bucket_update"

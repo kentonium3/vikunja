@@ -62,6 +62,10 @@ func resolveIncomingRepeat(stored string, incoming *TaskRepeat, incomingRaw stri
 	if incoming == nil {
 		return repeatDecision{}, nil
 	}
+	// A repeat without freq is a mistake; reading it as "no recurrence" would drop a stored rule.
+	if incoming.Freq == "" {
+		return repeatDecision{}, ErrInvalidData{Message: "repeat needs a freq; send repeat: null to remove the recurrence."}
+	}
 
 	if stored != "" {
 		if projection := taskRepeatFromRRule(stored); projection != nil {
