@@ -900,7 +900,8 @@ func TestNextOccurrenceCount(t *testing.T) {
 // --- companions by family ---
 
 // TestNextOccurrenceCompanions: a companion keeps its own local clock time and moves by whole
-// local days (wallclock), keeps its calendar offset when the rule names a time, or moves by
+// local days (wallclock), keeps its calendar offset when the rule names a time or the task repeats
+// from completion, or moves by
 // the reference's elapsed delta (sub-daily). It is not a recurrence instance, so it is never
 // skipped.
 func TestNextOccurrenceCompanions(t *testing.T) {
@@ -913,12 +914,12 @@ func TestNextOccurrenceCompanions(t *testing.T) {
 	}{
 		{"plain daily across spring forward", nextOccurrenceInput{Rule: "FREQ=DAILY", Due: dated(at("2027-03-13 20:00 -05:00")), Start: dated(at("2027-03-13 08:00 -05:00")), Now: at("2027-03-13 21:00 -05:00"), Zone: ny},
 			nextOccurrenceResult{Due: dated(at("2027-03-14 20:00 -04:00")), Start: dated(at("2027-03-14 08:00 -04:00"))}},
-		{"from completion: each companion keeps its own clock", nextOccurrenceInput{Rule: "FREQ=DAILY", FromCompletion: true,
+		{"from completion: each companion keeps its offset to the due date", nextOccurrenceInput{Rule: "FREQ=DAILY", FromCompletion: true,
 			Due: dated(at("2026-10-26 20:00 -04:00")), Start: dated(at("2026-10-26 08:00 -04:00")), Reminders: []datedValue{dated(at("2026-10-26 19:00 -04:00"))}, Now: at("2026-10-27 19:30 -04:00"), Zone: ny},
-			nextOccurrenceResult{Due: dated(at("2026-10-28 19:30 -04:00")), Start: dated(at("2026-10-28 08:00 -04:00")), Reminders: []datedValue{dated(at("2026-10-28 19:00 -04:00"))}}},
+			nextOccurrenceResult{Due: dated(at("2026-10-28 19:30 -04:00")), Start: dated(at("2026-10-28 07:30 -04:00")), Reminders: []datedValue{dated(at("2026-10-28 18:30 -04:00"))}}},
 		{"from completion across the fall back", nextOccurrenceInput{Rule: "FREQ=DAILY", FromCompletion: true,
 			Due: dated(at("2026-10-30 20:00 -04:00")), Start: dated(at("2026-10-30 08:00 -04:00")), Now: at("2026-10-31 19:30 -04:00"), Zone: ny},
-			nextOccurrenceResult{Due: dated(at("2026-11-01 19:30 -05:00")), Start: dated(at("2026-11-01 08:00 -05:00"))}},
+			nextOccurrenceResult{Due: dated(at("2026-11-01 19:30 -05:00")), Start: dated(at("2026-11-01 07:30 -05:00"))}},
 		{"BYHOUR: the calendar offset is kept", nextOccurrenceInput{Rule: "FREQ=DAILY;BYHOUR=9,17",
 			Due: dated(at("2026-10-26 17:00 -04:00")), Start: dated(at("2026-10-26 16:00 -04:00")), End: dated(at("2026-10-26 18:00 -04:00")), Now: at("2026-10-26 17:30 -04:00"), Zone: ny},
 			nextOccurrenceResult{Due: dated(at("2026-10-27 09:00 -04:00")), Start: dated(at("2026-10-27 08:00 -04:00")), End: dated(at("2026-10-27 10:00 -04:00"))}},
@@ -1551,4 +1552,18 @@ func TestRelativeReminderTimeIgnoresTheProcessZone(t *testing.T) {
 	for _, c := range newYorkRelativeReminderCases() {
 		t.Run(c.name, func(t *testing.T) { assertRelativeReminderCase(t, c, ny) })
 	}
+}
+
+// From the completion date, start, end and reminders keep their offsets to the due date.
+func TestCompletionFromCurrentDateKeepsOffsets(t *testing.T) {
+	at := func(d, h int) time.Time { return time.Date(2027, 1, d, h, 0, 0, 0, time.UTC) }
+	res := nextOccurrence(nextOccurrenceInput{
+		Rule: "FREQ=DAILY", FromCompletion: true, Now: at(4, 7), Zone: time.UTC,
+		Due: dated(at(4, 17)), Start: dated(at(4, 8)), End: dated(at(4, 17)),
+		Reminders: []datedValue{dated(at(3, 20))},
+	})
+	assertResult(t, res, nextOccurrenceResult{
+		Due: dated(at(5, 7)), Start: dated(at(4, 22)), End: dated(at(5, 7)),
+		Reminders: []datedValue{dated(at(4, 10))},
+	})
 }

@@ -165,6 +165,20 @@ describe('describeRepeatRule', () => {
 			expect(describeRepeatRule(repeat({freq: 'yearly', interval: 1}), opts({dueDate: undefined}))).toBe(`${K}.yearly|{"n":1}|1`)
 		})
 
+		it.each([
+			[{freq: 'weekly'}, 'Every week'],
+			[{freq: 'monthly'}, 'Every month'],
+			[{freq: 'yearly'}, 'Every year'],
+			[{freq: 'monthly', by_month_day: [5]}, 'Every month on the 5th'],
+		])('names no due day when counted from completion: %o', (fields, words) => {
+			expect(english(repeat({interval: 1, ...fields}), {fromCompletion: true})).toBe(words)
+		})
+
+		it('names no due day for a yearly month rule counted from completion', () => {
+			const r = repeat({freq: 'yearly', interval: 1, by_month: [2]})
+			expect(english(r, {fromCompletion: true})).toBe('Custom repeat: yearly, in February')
+		})
+
 		it('reads the due weekday in the recurrence zone, not the browser zone', () => {
 			process.env.TZ = 'UTC'
 			// Fri 20:00 in New York is already Saturday in UTC.

@@ -281,6 +281,7 @@ const repeatTooltip = computed(() => describeRepeatRule(task.value.repeat, {
 	weekStart: authStore.settings.week_start ?? 0,
 	zone: recurrenceZone(authStore.settings),
 	dueDate: dueDateOf(task.value),
+	fromCompletion: task.value.repeats_from_current_date,
 }))
 
 const projectList = useProjects()

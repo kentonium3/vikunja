@@ -40,7 +40,7 @@
 		<fieldset
 			v-if="modelValue.unit === 'week'"
 			class="repeat-custom-group"
-			:aria-describedby="describedBy(weekdaysEmpty ? fieldId('weekday-hint') : null)"
+			:aria-describedby="describedBy(weekdaysEmpty && !repeatsFromCurrentDate ? fieldId('weekday-hint') : null)"
 		>
 			<legend class="repeat-custom-legend">
 				{{ t('task.repeat.custom.weekdays') }}
@@ -61,7 +61,7 @@
 				</button>
 			</div>
 			<p
-				v-if="weekdaysEmpty"
+				v-if="weekdaysEmpty && !repeatsFromCurrentDate"
 				:id="fieldId('weekday-hint')"
 				class="help repeat-custom-hint repeat-custom-weekday-hint"
 			>
@@ -586,6 +586,7 @@ const summary = computed(() => describeRepeatRule(repeat.value, {
 	weekStart: props.weekStart,
 	zone: props.zone,
 	dueDate: props.anchor,
+	fromCompletion: props.repeatsFromCurrentDate,
 }))
 
 function onBack() {

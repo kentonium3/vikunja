@@ -128,8 +128,10 @@ type recurrence struct {
 	// initialSearch: this recurrence chooses a new task's first due date from a seed
 	// (newInitialSearch), not a completion's next one. Set once, never with a stored anchor.
 	initialSearch bool
-	now           time.Time // in zone
-	zone          *time.Location
+	// keepOffsets: the due date moves from the completion, so companions move with its wall clock.
+	keepOffsets bool
+	now         time.Time // in zone
+	zone        *time.Location
 }
 
 // occurrence is a moved (or reference) date: its instant, and the floating value it stands for,
@@ -431,6 +433,7 @@ func (r *recurrence) withDueDate(in nextOccurrenceInput) (nextOccurrenceResult, 
 	var next occurrence
 	var ok bool
 	if in.FromCompletion {
+		r.keepOffsets = true
 		next, ok = r.next(r.float(r.now), r.now, r.now, false)
 	} else {
 		from := r.now
@@ -563,6 +566,8 @@ func (r *recurrence) stepOnItsOwn(d datedValue) (datedValue, occurrence, bool) {
 // the rule's family:
 //
 //   - elapsed: by the reference's elapsed delta, on instants;
+//   - wallclock, the due date moved from the completion (keepOffsets): by the reference's
+//     wall-clock delta, so c keeps its offset to the due date (and see the clamp below);
 //   - wallclock, the rule names no time: by the reference's whole local-calendar-day delta, keeping
 //     c's own local clock time;
 //   - wallclock, the rule names a time: keeping c's calendar offset to the reference, never
@@ -581,7 +586,7 @@ func (r *recurrence) moveCompanion(c datedValue, refOld, refNew occurrence) date
 		return datedValue{At: shiftTime(c.At, refOld.at, refNew.at).In(r.zone)}
 	}
 	cf := r.float(c.At)
-	if !r.namesTime {
+	if !r.namesTime && !r.keepOffsets {
 		return datedValue{At: r.localise(cf.AddDate(0, 0, daysBetween(refOld.f, refNew.f))).In(r.zone)}
 	}
 	at := r.localise(shiftTime(cf, refOld.f, refNew.f))

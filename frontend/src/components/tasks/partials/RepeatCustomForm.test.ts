@@ -322,6 +322,14 @@ describe('RepeatCustomForm', () => {
 			expect(pressedWeekdays(wrapper)).toEqual(['Monday'])
 		})
 
+		it('names no fallback weekday when counted from completion', () => {
+			const wrapper = mountForm({modelValue: form({weekdays: []}), repeatsFromCurrentDate: true})
+
+			expect(wrapper.find('.repeat-custom-weekday-hint').exists()).toBe(false)
+			expect(wrapper.find('fieldset').attributes('aria-describedby')).toBeUndefined()
+			expect(summary(wrapper)).toBe(`${D}.weekly|{"n":1}|1`)
+		})
+
 		it('empties the selection when the implicit due weekday is toggled off', async () => {
 			const wrapper = mountForm({modelValue: form({weekdays: null})})
 

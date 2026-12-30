@@ -1310,14 +1310,9 @@ func TestUpdateDone(t *testing.T) {
 				assert.False(t, newTask.Done)
 				// Due date moves to ~now+1day (measured from completion).
 				assert.True(t, newTask.DueDate.After(time.Now()))
-				// The 3-day start->due gap is preserved, not collapsed to zero. The start moves by
-				// the due date's whole local days and keeps its own clock time: three calendar days
-				// before the new due date, at the old start's time (the zone is the server's, GMT,
-				// here), rather than exactly 72 elapsed hours before it.
-				gmt := config.GetTimeZone()
-				newDue, start := newTask.DueDate.In(gmt), oldStart.In(gmt)
-				wantStart := time.Date(newDue.Year(), newDue.Month(), newDue.Day()-3, start.Hour(), start.Minute(), start.Second(), 0, gmt)
-				assert.True(t, newTask.StartDate.Equal(wantStart), "start: got %v, want %v", newTask.StartDate, wantStart)
+				// The 3-day start->due gap is preserved, not collapsed to zero (the zone is the
+				// server's, GMT, here, so three calendar days are 72 hours).
+				assert.Equal(t, newTask.DueDate.Add(-72*time.Hour).Unix(), newTask.StartDate.Unix())
 			})
 		})
 		t.Run("finite recurrence (COUNT) decrements and terminates", func(t *testing.T) {

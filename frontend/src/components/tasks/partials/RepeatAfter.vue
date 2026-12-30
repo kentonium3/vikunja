@@ -402,6 +402,7 @@ const describeOptions = computed<DescribeOptions>(() => ({
 	weekStart: weekStart.value,
 	zone: zone.value,
 	dueDate: dueDate.value,
+	fromCompletion: repeatsFromCurrentDate.value,
 }))
 
 const summary = computed(() => repeat.value === null || repeatClass.value === 'none'
@@ -456,6 +457,11 @@ const dueDateNote = computed(() => {
 function presetLabel(preset: RepeatPreset): string {
 	const params = preset.labelParams
 	const weekday = typeof params.weekday === 'string' ? weekdayName(params.weekday, locale.value) : undefined
+	// These presets name no day in the rule, and counted from completion the due date does not give one.
+	const plain = {weeklyOnDay: 'weekly', monthlyOnDate: 'monthly', yearlyOnDate: 'yearly'}[preset.id as string]
+	if (plain && repeatsFromCurrentDate.value) {
+		return translate(`task.repeat.describe.${plain}`, {n: 1}, 1)
+	}
 	switch (preset.id) {
 		case 'weeklyOnDay':
 			return t(preset.labelKey, {weekday})

@@ -16,6 +16,8 @@ export interface DescribeOptions {
 	/** The recurrence zone: every calendar day and end date is read in it. */
 	zone: string
 	dueDate?: Date | null
+	/** Counted from completion: the server takes the day from that moment, not from the due date. */
+	fromCompletion?: boolean
 }
 
 type ZonedDateStyle = 'date' | 'monthDay' | 'monthDayYear' | 'dateTime' | 'dateTimeYear'
@@ -169,7 +171,7 @@ function everyN(key: string, n: number, t: Translate, params: Record<string, unk
 function describeEditable(form: RepeatForm, opts: DescribeOptions): string {
 	const {t, locale, zone, dueDate} = opts
 	const n = form.interval
-	const due = dueDate ? dayInZone(dueDate, zone) : null
+	const due = dueDate && !opts.fromCompletion ? dayInZone(dueDate, zone) : null
 	switch (form.unit) {
 		case 'hour':
 			return everyN('hourly', n, t)
@@ -244,7 +246,7 @@ function describeExtended(c: Record<string, unknown>, r: TaskRepeat, opts: Descr
 		sentence = everyN('lastWeekdayOfMonth', interval, t)
 	} else if (freq === 'monthly' && has('by_month_day', 'by_set_pos') && isPositiveInteger(interval)) {
 		sentence = describeMonthEnd(c.by_month_day, c.by_set_pos, interval, opts)
-	} else if (freq === 'yearly' && has('by_month') && opts.dueDate && (c.by_month as unknown[]).length === 1) {
+	} else if (freq === 'yearly' && has('by_month') && opts.dueDate && !opts.fromCompletion && (c.by_month as unknown[]).length === 1) {
 		const month = (c.by_month as unknown[])[0]
 		const date = Number.isInteger(month)
 			? formatMonthDay(month as number, dayInZone(opts.dueDate, opts.zone).day, opts.locale)
