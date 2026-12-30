@@ -409,6 +409,16 @@ describe('presets popover', () => {
 		expect(document.activeElement).toBe(elsewhere)
 	})
 
+	it('reports itself closed when it is removed while open', async () => {
+		await mountField(task(), {startOpen: true})
+		// The record is dropped on unmount, so hold on to it.
+		const events = wrapper!.emitted('update:open')!
+
+		wrapper!.unmount()
+
+		expect(events).toEqual([[true], [false]])
+	})
+
 	it('opens on mount when asked to', async () => {
 		await mountField(task(), {startOpen: true})
 		expect(isOpen()).toBe(true)

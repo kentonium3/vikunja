@@ -126,12 +126,15 @@ export function removeTaskFromBoard(client: QueryClient, key: QueryKey, id: numb
 	client.setQueryData<BoardData>(key, board => board && removeFromBoard(board, id, dropMembership))
 }
 
-export function replaceTaskEverywhere(client: QueryClient, updated: Task) {
+// `keepRepeat` is for a partial input: a server response without repeat means the rule was cleared.
+export function replaceTaskEverywhere(client: QueryClient, updated: Task, keepRepeat = false) {
 	if (updated.id === undefined) return
 	if (updated.project_id) {
 		removeTaskFromCollections(client, updated.id, {kind: 'move', project: updated.project_id})
 	}
-	mapTaskEverywhere(client, updated.id, current => normalizeTask(mergeTask(current, updated)))
+	mapTaskEverywhere(client, updated.id, current => normalizeTask(
+		mergeTask(current, keepRepeat ? {...updated, repeat: current.repeat} : updated),
+	))
 }
 
 export function removeTaskEverywhere(client: QueryClient, id: number) {

@@ -846,6 +846,22 @@ describe('task mutations', () => {
 			])
 		})
 
+		it.each([
+			{input: {done: true}, kept: rule},
+			{input: {repeat: null}, kept: undefined},
+		])('keeps the cached rule in an optimistic $input unless it is cleared', async ({input, kept}) => {
+			const client = new QueryClient()
+			client.setQueryData(taskKeys.detail(1), {id: 1, repeat: rule})
+			sdk.patchTasksRead.mockImplementation(() => {
+				expect(client.getQueryData<Task>(taskKeys.detail(1))?.repeat).toEqual(kept)
+				return {data: {id: 1, repeat: kept}}
+			})
+			await client.getMutationCache()
+				.build(client, updateTaskMutationOptions(true))
+				.execute({id: 1, ...input})
+			expect(sdk.patchTasksRead).toHaveBeenCalledOnce()
+		})
+
 		it('keeps the request option out of the optimistic cache', async () => {
 			const client = new QueryClient()
 			client.setQueryData(taskKeys.detail(1), {id: 1, title: 'old'})

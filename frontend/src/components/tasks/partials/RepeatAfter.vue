@@ -266,7 +266,7 @@ export type RepeatSaveResult = {ok: true, outcome: WriteOutcome} | {ok: false, e
 </script>
 
 <script setup lang="ts">
-import {computed, nextTick, onMounted, ref, useId, useTemplateRef, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useTemplateRef, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
@@ -410,6 +410,10 @@ const summary = computed(() => repeat.value === null || repeatClass.value === 'n
 
 const editorOpen = computed(() => isOpen.value || mode.value === 'confirm')
 watch(editorOpen, value => emit('update:open', value))
+// The watcher is gone on unmount, so the parent would keep its shortcuts blocked.
+onBeforeUnmount(() => {
+	if (editorOpen.value) emit('update:open', false)
+})
 
 const preview = useOccurrencePreview(() => repeat.value === null ? null : {
 	repeat: writableRule(repeat.value),

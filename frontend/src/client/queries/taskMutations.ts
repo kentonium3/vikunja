@@ -242,7 +242,7 @@ export function updateTaskMutationOptions(optimistic = false) {
 			queryKeys: ({id}, client) => taskQueryKeys(client, id),
 			update: ({initialDueTime: _initialDueTime, ...task}, client): [QueryKey, unknown][] | undefined => {
 				const previous = taskQueryKeys(client, task.id).flatMap(queryKey => client.getQueriesData({queryKey}))
-				replaceTaskEverywhere(client, {...task, repeat: task.repeat ?? undefined})
+				replaceTaskEverywhere(client, {...task, repeat: task.repeat ?? undefined}, task.repeat === undefined)
 				return previous
 			},
 		} : undefined,
