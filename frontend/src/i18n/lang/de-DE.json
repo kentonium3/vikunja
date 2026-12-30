@@ -1251,6 +1251,7 @@
 			"doneAt": "Erledigt {0}",
 			"titleRequired": "Der Aufgabentitel darf nicht leer sein.",
 			"updateSuccess": "Die Aufgabe wurde erfolgreich gespeichert.",
+			"saveBlocked": "Die Änderung wurde nicht gespeichert, weil die Aufgabe gerade als erledigt markiert oder zurückgesetzt wurde. Speichere sie erneut.",
 			"deleteSuccess": "Die Aufgabe wurde in den Papierkorb verschoben.",
 			"duplicateSuccess": "Die Aufgabe wurde erfolgreich dupliziert.",
 			"noBucket": "Keine Spalte",

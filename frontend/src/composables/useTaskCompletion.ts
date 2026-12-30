@@ -55,5 +55,7 @@ export function useTaskCompletion(update = useUpdateTaskMutation()) {
 
 	// Fork: a restore in flight counts as pending, so no other save of the task can overwrite the restored schedule.
 	const isPending = computed(() => update.isPending.value || restore.isPending.value)
-	return {setDone, isPending}
+	// Fork: only a completion or its Undo holds back a detail save; an ordinary save in flight does not.
+	const isCompleting = (id: number) => pending.has(id)
+	return {setDone, isPending, isCompleting}
 }

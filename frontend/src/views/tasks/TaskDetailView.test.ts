@@ -814,3 +814,120 @@ describe('TaskDetailView property sidebar', () => {
 		expect(wrapper.find('.sidebar-toolbar').exists()).toBe(false)
 	})
 })
+
+describe('TaskDetailView overlapping saves', () => {
+	const rule = {freq: 'daily'}
+	const RepeatAfterStub = {
+		name: 'RepeatAfter',
+		props: ['modelValue', 'save', 'writeOutcome', 'disabled', 'startOpen'],
+		setup(_: unknown, {expose}: SetupContext) {
+			expose({cancelPreview: () => {}, focus: () => {}})
+			return () => null
+		},
+	}
+
+	beforeEach(() => {
+		message.error.mockReset()
+		message.success.mockReset()
+		sdk.tasksRead.mockReset()
+		sdk.tasksRead.mockImplementation(async ({path}: {path: {task: number}}) => ({data: serverTask(path.task, {repeat: rule})}))
+		sdk.patchTasksRead.mockReset()
+		sdk.patchTasksRead.mockImplementation(async () => ({data: serverTask(1, {repeat: rule})}))
+	})
+
+	// Holds the next write until the test lets it land.
+	function holdWrite(data: Record<string, unknown>) {
+		let land = () => {}
+		sdk.patchTasksRead.mockImplementationOnce(() => new Promise(resolve => {
+			land = () => resolve({data})
+		}))
+		return () => land()
+	}
+
+	function mount() {
+		return mountDetail(1, {stubs: {RepeatAfter: RepeatAfterStub}})
+	}
+
+	function setProgress(wrapper: VueWrapper, value: number) {
+		wrapper.findComponent(PercentDoneSelect).vm.$emit('update:modelValue', value)
+		return flushPromises()
+	}
+
+	function pickDueDate(wrapper: VueWrapper) {
+		dueDatePicker(wrapper).vm.$emit('update:modelValue', new Date('2024-02-02T10:00:00Z'))
+		dueDatePicker(wrapper).vm.$emit('closeOnChange')
+		return flushPromises()
+	}
+
+	function saveRepeat(wrapper: VueWrapper, repeat: object) {
+		const editor = wrapper.findComponent({name: 'RepeatAfter'})
+		const save = editor.props('save') as (task: unknown, options: unknown) => Promise<unknown>
+		return save({...(editor.props('modelValue') as object), repeat}, {})
+	}
+
+	function ops(call: number) {
+		return (sdk.patchTasksRead.mock.calls[call]![0] as {body: {path: string, value: unknown}[]}).body
+	}
+
+	it('sends a second save while the first is still running', async () => {
+		const wrapper = await mount()
+		const land = holdWrite(serverTask(1, {repeat: rule, percent_done: 0.5}))
+
+		await setProgress(wrapper, 0.5)
+		await pickDueDate(wrapper)
+
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
+		expect(ops(1)).toContainEqual({op: 'add', path: '/due_date', value: '2024-02-02T10:00:00.000Z'})
+		expect(ops(1)).toContainEqual({op: 'add', path: '/percent_done', value: 0.5})
+		land()
+	})
+
+	it('reports a save made during a completion as not saved', async () => {
+		const wrapper = await mount()
+		const land = holdWrite(serverTask(1, {repeat: rule}))
+		await wrapper.get('.button--mark-done').trigger('click')
+		await flushPromises()
+
+		await setProgress(wrapper, 0.5)
+		await expect(saveRepeat(wrapper, {freq: 'weekly'})).resolves.toMatchObject({ok: false})
+
+		expect(sdk.patchTasksRead).toHaveBeenCalledOnce()
+		expect(message.error).toHaveBeenCalledWith({message: 'task.detail.saveBlocked'})
+		land()
+	})
+
+	it('reports a save made during an undo as not saved', async () => {
+		sdk.patchTasksRead.mockImplementationOnce(async () => ({data: serverTask(1, {repeat: rule, completion_undo: {task_id: 1}})}))
+		const wrapper = await mount()
+		await wrapper.get('.button--mark-done').trigger('click')
+		await flushPromises()
+		const land = holdWrite(serverTask(1, {repeat: rule}))
+		message.success.mock.lastCall![1][0].callback()
+		await flushPromises()
+
+		await setProgress(wrapper, 0.5)
+
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(2)
+		expect(message.error).toHaveBeenCalledWith({message: 'task.detail.saveBlocked'})
+
+		land()
+		await flushPromises()
+		await setProgress(wrapper, 0.75)
+		expect(sdk.patchTasksRead).toHaveBeenCalledTimes(3)
+	})
+
+	it('does not write the old rule over a rule that is still being saved', async () => {
+		const wrapper = await mount()
+		const land = holdWrite(serverTask(1, {repeat: {freq: 'weekly'}}))
+
+		const saved = saveRepeat(wrapper, {freq: 'weekly'})
+		await flushPromises()
+		await setProgress(wrapper, 0.5)
+
+		expect(ops(0)).toContainEqual({op: 'add', path: '/repeat', value: {freq: 'weekly'}})
+		expect(ops(1).map(op => op.path)).not.toContain('/repeat')
+		expect(ops(1).map(op => op.path)).not.toContain('/repeats_from_current_date')
+		land()
+		await expect(saved).resolves.toMatchObject({ok: true})
+	})
+})

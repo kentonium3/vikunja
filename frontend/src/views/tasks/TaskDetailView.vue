@@ -606,7 +606,7 @@ const {t} = useI18n({useScope: 'global'})
 
 const projectList = useProjects()
 const updateTask = useUpdateTaskMutation()
-const {setDone, isPending: completionPending} = useTaskCompletion(updateTask)
+const {setDone, isPending: completionPending, isCompleting} = useTaskCompletion(updateTask)
 const deleteTaskMutation = useDeleteTaskMutation()
 const restoreTaskMutation = useRestoreTaskMutation()
 const favoriteTask = useFavoriteTaskMutation()
@@ -1058,15 +1058,20 @@ function openAttachments() {
 
 async function saveTask(
 	currentTask: TaskInput | null = null,
-	{initialDueTime}: RepeatSaveOptions = {},
+	{initialDueTime, writesRepeat = false}: RepeatSaveOptions & {writesRepeat?: boolean} = {},
 ) {
 	if (currentTask === null) {
 		currentTask = klona(task.value)
 	}
 
+	if (!canWrite.value) {
+		return false
+	}
+
 	// A completion or its Undo in flight would be overwritten by (or overwrite) this save.
-	if (!canWrite.value || completionPending.value) {
-		return
+	if (isCompleting(currentTask.id!)) {
+		error({message: t('task.detail.saveBlocked')})
+		return false
 	}
 
 	currentTask.hex_color = taskColor.value
@@ -1079,11 +1084,17 @@ async function saveTask(
 	repeatOutcome.value = null
 	const savedId = currentTask.id
 	// Heading and Description save these themselves; resending them would revert an in-flight edit.
-	const {title, description, ...body} = currentTask
-	const saved = await updateTask.mutateAsync({...body, id: currentTask.id!, initialDueTime})
+	// A rule save in flight is not in the draft yet, so only the repeat actions send the rule.
+	const {title, description, repeat, repeats_from_current_date, ...body} = currentTask
+	const saved = await updateTask.mutateAsync({
+		...body,
+		...(writesRepeat && {repeat, repeats_from_current_date}),
+		id: currentTask.id!,
+		initialDueTime,
+	})
 	// The person may have moved to another task while this save was in flight; only the cache follows it then.
 	if (savedId !== props.taskId || savedId !== task.value.id) {
-		return
+		return true
 	}
 	const outcome = writeOutcomeOf(saved)
 	// An empty 304 means nothing changed, so the task on screen already is the stored one.
@@ -1097,6 +1108,7 @@ async function saveTask(
 	repeatAfterField.value?.cancelPreview?.()
 
 	success({message: t('task.detail.updateSuccess')})
+	return true
 }
 
 useTaskDetailShortcuts({
@@ -1164,11 +1176,11 @@ async function changeProject(project: ProjectResponse | null) {
 	if (project === null) {
 		return
 	}
-	await saveTask({
+	const sent = await saveTask({
 		...task.value,
 		project_id: project.id,
 	})
-	baseStore.setCurrentProject(project)
+	if (sent) baseStore.setCurrentProject(project)
 }
 
 function toggleSubscription(subscribed: boolean) {
@@ -1211,7 +1223,9 @@ async function setPercentDone(percentDone: number) {
 
 async function saveRepeat(next: TaskInput, options: RepeatSaveOptions): Promise<RepeatSaveResult> {
 	try {
-		await saveTask(next, options)
+		if (!await saveTask(next, {...options, writesRepeat: true})) {
+			return {ok: false, error: undefined}
+		}
 		return {ok: true, outcome: repeatOutcome.value ?? {}}
 	} catch (cause) {
 		// The editor says the repeat was not saved; the update mutation has already shown the server's message.
@@ -1224,7 +1238,7 @@ async function removeRepeatAfter() {
 		...klona(task.value),
 		repeat: null,
 		repeats_from_current_date: false,
-	})
+	}, {writesRepeat: true})
 }
 
 function setRelatedTasksActive() {

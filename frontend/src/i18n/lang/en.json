@@ -1251,6 +1251,7 @@
       "doneAt": "Done {0}",
       "titleRequired": "The task title can't be empty.",
       "updateSuccess": "The task was saved successfully.",
+      "saveBlocked": "The change was not saved because the task was being marked done or undone. Save it again.",
       "deleteSuccess": "The task has been moved to the trash.",
       "duplicateSuccess": "The task was duplicated successfully.",
       "noBucket": "No bucket",
